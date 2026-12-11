@@ -68,6 +68,7 @@ ISA = 'inputstream.adaptive'
 RATE_TIMEOUT = 2  # seconds for the read of a format's index: playback waits on it
 DASH_MIME = 'application/dash+xml'
 HLS_MIME = 'application/vnd.apple.mpegurl'
+MANIFEST_TYPES = {DASH_MIME: 'mpd', HLS_MIME: 'hls'}  # Kodi 20's ISA requires this; Kodi 21 detects it
 
 
 def error_message(exc):
@@ -483,6 +484,7 @@ def _stream_item(path, mime, ua, from_start=False):
     li.setMimeType(mime)
     li.setContentLookup(False)
     li.setProperty('inputstream', ISA)
+    li.setProperty(ISA + '.manifest_type', MANIFEST_TYPES[mime])
     li.setProperty(ISA + '.manifest_headers', headers)
     li.setProperty(ISA + '.stream_headers', headers)
     if from_start:

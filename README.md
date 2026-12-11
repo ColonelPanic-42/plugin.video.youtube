@@ -2,7 +2,7 @@
 
 A Kodi video add-on that browses YouTube with the TV layout: the TV sidebar, shelves,
 subscriptions, library and search, full video information, and DASH/HLS playback through
-InputStream Adaptive. It targets Kodi 21 (Omega) and later.
+InputStream Adaptive. It targets Kodi 20 (Nexus) and later.
 
 ## Screenshots
 

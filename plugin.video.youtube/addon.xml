@@ -2,7 +2,7 @@
 <addon id="plugin.video.youtube" name="YouTube" version="8.0.0~beta14" provider-name="anxdpanic">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
-        <import addon="inputstream.adaptive" version="21.0.0"/>
+        <import addon="inputstream.adaptive" version="20.3.14"/>
         <import addon="script.module.pyqrcode" version="1.2.1"/>
     </requires>
     <extension point="xbmc.python.pluginsource" library="default.py">
