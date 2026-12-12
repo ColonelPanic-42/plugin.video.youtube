@@ -48,8 +48,8 @@ jobs:
       - name: Synchronize upstream releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SYNC_TAG: ${{ github.event.inputs.tag }}
-          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          SYNC_TAG: ${{ github.event.inputs.tag || '' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         shell: bash
         run: |
           args=()
