@@ -15,9 +15,8 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
 from datetime import datetime
-from typing import Callable, NamedTuple, Optional
+from typing import NamedTuple
 
 UPSTREAM_REPO = 'anxdpanic/plugin.video.youtube'
 UPSTREAM_URL = 'https://github.com/anxdpanic/plugin.video.youtube.git'
@@ -33,8 +32,6 @@ VALIDATION_COMMANDS = (
     ('python3', '-m', 'ruff', 'check', '.'),
     ('python3', '-m', 'pytest', '-q'),
 )
-
-Runner = Callable[[Sequence[str], Optional[str]], subprocess.CompletedProcess]
 
 
 class SyncError(RuntimeError):
