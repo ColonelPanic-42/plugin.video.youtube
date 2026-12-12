@@ -25,8 +25,9 @@ UPSTREAM_REMOTE = 'upstream'
 UPSTREAM_TAG_REFS = 'refs/upstream-tags'
 ADDON_XML = 'plugin.video.youtube/addon.xml'
 # These files are owned by the fork, not upstream. Keeping them out of merges prevents upstream workflow changes from
-# entering this fork (which GITHUB_TOKEN could not push anyway) and keeps release packaging on trusted fork code.
-FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'scripts/package.py')
+# entering this fork (which GITHUB_TOKEN could not push anyway) and keeps release orchestration and packaging on
+# trusted fork code.
+FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'scripts/package.py', 'scripts/sync_upstream_release.py')
 
 VALIDATION_COMMANDS = (
     # Run the add-on checker first: Python compilation and tests create __pycache__ directories that it warns about.
@@ -607,7 +608,7 @@ def validate_sync(run=default_runner, upstream_repo=UPSTREAM_REPO, fork_repo=FOR
 
 def commit_merge(run, release, upstream_release_commit):
     message = ('Backport upstream release %s\n\nUpstream-Commit: %s' % (release.tag, upstream_release_commit))
-    run_checked(run, ('git', 'commit', '-m', message))
+    run_checked(run, ('git', 'commit', '--allow-empty', '-m', message))
 
 
 def merge_release(run, release, base_commit, commit):

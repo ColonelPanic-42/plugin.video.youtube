@@ -85,8 +85,9 @@ this also bootstraps the first release for the already-synced upstream baseline.
 Upstream changes are applied as squash commits recording an `Upstream-Commit:` trailer rather than as merge commits that
 retain upstream parents. This is deliberate: `GITHUB_TOKEN` cannot push commits that write `.github/workflows`, and
 GitHub checks the pushed history, not merely the final tree. The merge therefore uses the previous incorporated upstream
-release as an explicit three-way merge base. `.github/workflows`, `.gitea` and `scripts/package.py` are owned by this
-fork and are reset to the fork version during synchronization, so upstream changes to them are not adopted.
+release as an explicit three-way merge base. `.github/workflows`, `.gitea`, `scripts/package.py` and
+`scripts/sync_upstream_release.py` are owned by this fork and are reset to the fork version during synchronization, so
+upstream changes to them are not adopted.
 
 A merge conflict outside those fork-controlled paths, version mismatch or validation failure aborts before anything is
 pushed or published, leaving the conflict for manual resolution. Controlled-path conflicts resolve in the fork's favor.

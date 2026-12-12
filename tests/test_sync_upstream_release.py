@@ -139,7 +139,7 @@ def test_successful_merge_commits_after_validation(monkeypatch):
 
     assert events == ['validate']
     assert run.calls[-1][0] == (
-        'git', 'commit', '-m', 'Backport upstream release v1\n\nUpstream-Commit: upstream-commit')
+        'git', 'commit', '--allow-empty', '-m', 'Backport upstream release v1\n\nUpstream-Commit: upstream-commit')
 
 
 def test_tag_and_push_replaces_stale_local_upstream_tag_and_pushes_atomically():
@@ -426,6 +426,7 @@ def test_prepare_merge_resolves_controlled_conflicts_and_removes_upstream_workfl
     scripts.mkdir(parents=True)
     (workflow / 'upstream-only.yml').write_text('base workflow\n', encoding='utf-8')
     (scripts / 'package.py').write_text('base package\n', encoding='utf-8')
+    (scripts / 'sync_upstream_release.py').write_text('base sync\n', encoding='utf-8')
     (repo / 'content.txt').write_text('base\n', encoding='utf-8')
 
     def git(*args, check=True):
@@ -436,13 +437,16 @@ def test_prepare_merge_resolves_controlled_conflicts_and_removes_upstream_workfl
         return result
 
     subprocess.run(('git', 'init', '-q', '-b', 'master'), cwd=repo, check=True, capture_output=True)
-    git('add', 'content.txt', 'scripts/package.py', '.github/workflows/upstream-only.yml')
+    git('add', 'content.txt', 'scripts/package.py', 'scripts/sync_upstream_release.py',
+        '.github/workflows/upstream-only.yml')
     git('commit', '-qm', 'base')
     git('checkout', '-q', '-b', 'upstream')
     (workflow / 'upstream-only.yml').write_text('upstream workflow\n', encoding='utf-8')
     (scripts / 'package.py').write_text('upstream package\n', encoding='utf-8')
+    (scripts / 'sync_upstream_release.py').write_text('upstream sync\n', encoding='utf-8')
     (repo / 'content.txt').write_text('upstream\n', encoding='utf-8')
-    git('add', 'content.txt', 'scripts/package.py', '.github/workflows/upstream-only.yml')
+    git('add', 'content.txt', 'scripts/package.py', 'scripts/sync_upstream_release.py',
+        '.github/workflows/upstream-only.yml')
     git('commit', '-qm', 'upstream changes')
     upstream_commit = git('rev-parse', 'HEAD').stdout.strip()
     base_commit = git('rev-parse', 'HEAD^').stdout.strip()
@@ -460,6 +464,7 @@ def test_prepare_merge_resolves_controlled_conflicts_and_removes_upstream_workfl
 
     assert not (workflow / 'upstream-only.yml').exists()
     assert (scripts / 'package.py').read_text(encoding='utf-8') == 'fork package\n'
+    assert (scripts / 'sync_upstream_release.py').read_text(encoding='utf-8') == 'base sync\n'
     assert (repo / 'content.txt').read_text(encoding='utf-8') == 'upstream\n'
     assert sync.conflicted_paths(run) == []
 
@@ -598,7 +603,7 @@ def test_merge_validated_release_recreates_exact_tree(monkeypatch):
     assert ('git', 'merge-tree', '--write-tree', '--merge-base', 'base-commit', '--name-only', 'HEAD',
             'upstream-commit') in [call[0] for call in run.calls]
     assert run.calls[-1][0] == (
-        'git', 'commit', '-m', 'Backport upstream release v1\n\nUpstream-Commit: upstream-commit')
+        'git', 'commit', '--allow-empty', '-m', 'Backport upstream release v1\n\nUpstream-Commit: upstream-commit')
 
 
 def test_merge_validated_release_rejects_tree_mismatch_before_commit(monkeypatch):
