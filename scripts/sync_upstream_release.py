@@ -16,7 +16,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 UPSTREAM_REPO = 'anxdpanic/plugin.video.youtube'
 UPSTREAM_URL = 'https://github.com/anxdpanic/plugin.video.youtube.git'
@@ -63,7 +63,7 @@ class ValidatedRelease(NamedTuple):
     tag: str
     upstream_commit: str
     tree: str
-    base_commit: str = None
+    base_commit: Optional[str] = None
 
 
 def default_runner(args, cwd=None):
@@ -381,7 +381,8 @@ def commit_records_upstream_release(run, fork_commit, upstream_release_commit):
 
 
 def synced_upstream_commits(run):
-    output = run_checked(run, ('git', 'log', '-100', '--format=%(trailers:key=Upstream-Commit,valueonly)', 'HEAD'))
+    output = run_checked(run, ('git', 'log', '--first-parent', '-100',
+                               '--format=%(trailers:key=Upstream-Commit,valueonly)', 'HEAD'))
     return {line.strip() for line in output.splitlines() if line.strip()}
 
 

@@ -583,3 +583,33 @@ def test_merge_tree_uncontrolled_conflict_leaves_worktree_unchanged(monkeypatch,
 
     assert (repo / 'conflicted.txt').read_text(encoding='utf-8') == 'fork\n'
     assert git('status', '--porcelain').stdout == before_status
+
+
+def test_merge_validated_release_recreates_exact_tree(monkeypatch):
+    run = runner_for({('git', 'write-tree'): completed('write-tree', stdout='validated-tree\n')})
+    events = []
+    monkeypatch.setattr(sync, 'validate_static_release_state', lambda *_: events.append('static'))
+    monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: events.append('normalize'))
+    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'validated-tree', 'base-commit')
+
+    sync.merge_validated_release(run, release('v1'), entry)
+
+    assert events == ['normalize', 'static']
+    assert ('git', 'merge-tree', '--write-tree', '--merge-base', 'base-commit', '--name-only', 'HEAD',
+            'upstream-commit') in [call[0] for call in run.calls]
+    assert run.calls[-1][0] == (
+        'git', 'commit', '-m', 'Backport upstream release v1\n\nUpstream-Commit: upstream-commit')
+
+
+def test_merge_validated_release_rejects_tree_mismatch_before_commit(monkeypatch):
+    run = runner_for({('git', 'write-tree'): completed('write-tree', stdout='other-tree\n')})
+    monkeypatch.setattr(sync, 'validate_static_release_state', lambda *_: None)
+    monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: None)
+    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'validated-tree', 'base-commit')
+
+    with pytest.raises(sync.SyncError, match='does not match the validated tree'):
+        sync.merge_validated_release(run, release('v1'), entry)
+
+    commands = [call[0] for call in run.calls]
+    assert ('git', 'reset', '--hard', '-q', 'HEAD') in commands
+    assert not any(command[:2] == ('git', 'commit') for command in commands)

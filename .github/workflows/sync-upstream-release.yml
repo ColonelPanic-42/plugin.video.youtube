@@ -37,6 +37,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check out the master branch
+        run: git checkout -B master origin/master
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -78,6 +81,9 @@ jobs:
         with:
           ref: master
           fetch-depth: 0
+
+      - name: Check out the master branch
+        run: git checkout -B master origin/master
 
       - uses: actions/setup-python@v5
         with:
