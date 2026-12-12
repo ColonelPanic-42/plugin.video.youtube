@@ -27,10 +27,11 @@ UPSTREAM_TAG_REFS = 'refs/upstream-tags'
 ADDON_XML = 'plugin.video.youtube/addon.xml'
 
 VALIDATION_COMMANDS = (
+    # Run the add-on checker first: Python compilation and tests create __pycache__ directories that it warns about.
+    ('python3', '-m', 'kodi_addon_checker', '--branch', 'nexus', 'plugin.video.youtube'),
     ('python3', '-m', 'compileall', '-q', 'plugin.video.youtube'),
     ('python3', '-m', 'ruff', 'check', '.'),
     ('python3', '-m', 'pytest', '-q'),
-    ('python3', '-m', 'kodi_addon_checker', '--branch', 'nexus', 'plugin.video.youtube'),
 )
 
 Runner = Callable[[Sequence[str], Optional[str]], subprocess.CompletedProcess]
