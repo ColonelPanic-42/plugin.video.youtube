@@ -1,7 +1,9 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
+import zipfile
 
 import pytest
 
@@ -271,3 +273,55 @@ def test_sync_merges_new_releases_after_skipping_complete_baseline(monkeypatch):
     assert ('publish', 'v1', {'v1.zip'}) in events
     assert 'merge' in events
     assert events.index('merge') < events.index('tag') < events.index(('publish', 'v2', None))
+
+
+def test_build_release_asset_packages_the_exact_tag_in_a_worktree(tmp_path):
+    repo = tmp_path / 'repo'
+    addon = repo / 'plugin.video.youtube'
+    scripts = repo / 'scripts'
+    addon.mkdir(parents=True)
+    scripts.mkdir()
+    shutil.copy2(os.path.join(ROOT, 'scripts', 'package.py'), scripts / 'package.py')
+    (addon / 'addon.xml').write_text('<addon id="plugin.video.youtube" version="1.2.3"/>', encoding='utf-8')
+    (addon / 'test.txt').write_text('release content', encoding='utf-8')
+
+    def git(*args):
+        subprocess.run(('git',) + args, cwd=repo, check=True, capture_output=True)
+
+    subprocess.run(('git', 'init', '-b', 'master'), cwd=repo, check=True, capture_output=True)
+    git('config', 'user.name', 'Test')
+    git('config', 'user.email', 'test@example.invalid')
+    git('add', '.')
+    git('commit', '-m', 'initial')
+    git('tag', 'v1')
+
+    def run(args, cwd=None):
+        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
+
+    target = sync.build_release_asset(run, 'v1', str(tmp_path / 'out'))
+
+    assert os.path.basename(target) == 'plugin.video.youtube-1.2.3.zip'
+    with zipfile.ZipFile(target) as archive:
+        assert archive.read('plugin.video.youtube/test.txt').decode('utf-8') == 'release content'
+    assert sync.expected_asset_name(run, 'v1') == 'plugin.video.youtube-1.2.3.zip'
+
+
+def test_validate_release_state_compares_the_merged_worktree_not_head(monkeypatch, tmp_path):
+    addon_dir = tmp_path / 'plugin.video.youtube'
+    addon_dir.mkdir()
+    (addon_dir / 'addon.xml').write_text('<addon version="2.0.0"/>', encoding='utf-8')
+    monkeypatch.chdir(tmp_path)
+    validated = []
+
+    def run(args, cwd=None):
+        if args[0:2] == ('git', 'show'):
+            return completed(args, stdout='<addon version="2.0.0"/>')
+        return completed(args)
+
+    monkeypatch.setattr(sync, 'validate', lambda *_: validated.append(True))
+    sync.validate_release_state(run, 'upstream-commit')
+
+    assert validated == [True]
+    (addon_dir / 'addon.xml').write_text('<addon version="1.0.0"/>', encoding='utf-8')
+    with pytest.raises(sync.SyncError, match='merged tree'):
+        sync.validate_release_state(run, 'upstream-commit')

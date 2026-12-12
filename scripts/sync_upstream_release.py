@@ -116,6 +116,11 @@ def addon_version_at(run, ref):
     return addon_version(xml_text)
 
 
+def addon_version_in_worktree():
+    with open(ADDON_XML, encoding='utf-8') as handle:
+        return addon_version(handle.read())
+
+
 def expected_asset_name(run, tag):
     xml_text = run_checked(run, ('git', 'show', 'refs/tags/%s:%s' % (tag, ADDON_XML)))
     addon_id, version = addon_metadata(xml_text)
@@ -194,10 +199,10 @@ def validate(run):
 
 def validate_release_state(run, commit):
     upstream_version = addon_version_at(run, commit)
-    head_version = addon_version_at(run, 'HEAD')
-    if head_version != upstream_version:
-        raise SyncError('add-on version at HEAD (%s) does not match the upstream release (%s)' %
-                        (head_version, upstream_version))
+    worktree_version = addon_version_in_worktree()
+    if worktree_version != upstream_version:
+        raise SyncError('add-on version in the merged tree (%s) does not match the upstream release (%s)' %
+                        (worktree_version, upstream_version))
     validate(run)
 
 

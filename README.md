@@ -84,6 +84,8 @@ Operational caveats:
   after prolonged repository inactivity. Use the manual Actions run if an immediate sync is needed.
 - The workflow pushes directly to `master`; branch protection that blocks the GitHub Actions bot must be adjusted or
   the workflow will fail without publishing.
+- Pushes made with `GITHUB_TOKEN` do not trigger the separate CI workflow, so validation is deliberately performed
+  inside the sync workflow before anything is pushed.
 - Validation is static and unit-test validation, not a fresh Kodi 20 runtime playback test for every upstream release.
 
 ## License
