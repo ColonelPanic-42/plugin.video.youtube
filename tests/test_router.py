@@ -894,6 +894,7 @@ def test_play_serves_a_dash_manifest(monkeypatch):
     assert ok and li.path == 'http://127.0.0.1:50152/mpd/abcdefghijk.mpd'
     assert li.label == 'T' and li.tag.getTitle() == 'T'  # not "play" when played by its URL
     assert li.mime == 'application/dash+xml'
+    assert li.properties['inputstream.adaptive.manifest_type'] == 'mpd'
     assert li.properties['inputstream.adaptive.stream_headers'] == 'User-Agent=Test%20UA/1.0'
     assert 'inputstream.adaptive.play_timeshift_buffer' not in li.properties
 
@@ -1008,6 +1009,7 @@ def test_play_live_uses_hls_from_the_live_edge(monkeypatch):
             'videoDetails': {'videoId': 'abcdefghijk', 'isLive': True}}
     ok, li = play(PlayerApi(resp), monkeypatch)
     assert ok and li.path.endswith('x.m3u8') and li.mime == 'application/vnd.apple.mpegurl'
+    assert li.properties['inputstream.adaptive.manifest_type'] == 'hls'
     assert 'inputstream.adaptive.play_timeshift_buffer' not in li.properties
 
 
