@@ -552,7 +552,9 @@ def parse_validated_releases(payload):
                    for item in raw_entries]
     except (KeyError, TypeError, ValueError) as exc:
         raise SyncError('validated release data is invalid') from exc
-    if not all(entry.tag and entry.upstream_commit and entry.tree for entry in entries):
+    if not all(entry.tag and entry.upstream_commit and entry.tree and
+               isinstance(entry.tag, str) and isinstance(entry.upstream_commit, str) and isinstance(entry.tree, str) and
+               (entry.base_commit is None or isinstance(entry.base_commit, str)) for entry in entries):
         raise SyncError('validated release data contains an incomplete entry')
     return entries
 
