@@ -382,7 +382,7 @@ def commit_records_upstream_release(run, fork_commit, upstream_release_commit):
 
 
 def synced_upstream_commits(run):
-    output = run_checked(run, ('git', 'log', '--first-parent', '-100',
+    output = run_checked(run, ('git', 'log', '--first-parent',
                                '--format=%(trailers:key=Upstream-Commit,valueonly)', 'HEAD'))
     return {line.strip() for line in output.splitlines() if line.strip()}
 

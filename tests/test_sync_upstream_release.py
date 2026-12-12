@@ -618,3 +618,29 @@ def test_merge_validated_release_rejects_tree_mismatch_before_commit(monkeypatch
     commands = [call[0] for call in run.calls]
     assert ('git', 'reset', '--hard', '-q', 'HEAD') in commands
     assert not any(command[:2] == ('git', 'commit') for command in commands)
+
+
+def test_publish_validated_sync_does_not_publish_when_push_is_rejected(monkeypatch):
+    item = release('v1')
+    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'tree', 'base-commit')
+    payload = json.dumps([entry._asdict()])
+    events = []
+    push = ('git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/master', 'refs/tags/v1:refs/tags/v1')
+    run = runner_for({('git', 'rev-parse', 'HEAD'): completed('rev-parse', stdout='head\n'),
+                      ('git', 'rev-parse', '--verify', 'refs/tags/v1^{commit}'): completed('tag', 1),
+                      push: completed('push', 1, stderr='denied')})
+    monkeypatch.setattr(sync, 'ensure_ready', lambda *_: None)
+    monkeypatch.setattr(sync, 'ensure_upstream_tags', lambda *_: None)
+    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [item])
+    monkeypatch.setattr(sync, 'upstream_commit', lambda *_: 'upstream-commit')
+    monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
+    monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda *_: False)
+    monkeypatch.setattr(sync, 'merge_validated_release', lambda *_: None)
+    monkeypatch.setattr(sync, 'publish_release', lambda *_args, **_kwargs: events.append('publish'))
+
+    with pytest.raises(sync.SyncError, match='denied'):
+        sync.publish_validated_sync(payload, run=run)
+
+    assert events == []
+    assert push in [call[0] for call in run.calls]
