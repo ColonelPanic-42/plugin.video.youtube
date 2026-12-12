@@ -27,6 +27,10 @@ def release(tag, published_at='2026-01-01T00:00:00Z', **overrides):
                         **overrides)
 
 
+def fork_state(assets=(), draft=False):
+    return sync.ForkRelease(assets=frozenset(assets), draft=draft)
+
+
 def runner_for(responses=None):
     responses = responses or {}
     calls = []
@@ -108,6 +112,7 @@ def test_validation_failure_aborts_merge_before_commit(monkeypatch):
         raise sync.SyncError('tests failed')
 
     monkeypatch.setattr(sync, 'validate_release_state', fail_validation)
+    monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: None)
 
     with pytest.raises(sync.SyncError, match='tests failed'):
         sync.merge_release(run, release('v1'), 'upstream-commit')
@@ -123,6 +128,7 @@ def test_successful_merge_commits_after_validation(monkeypatch):
     run = runner_for()
     events = []
     monkeypatch.setattr(sync, 'validate_release_state', lambda *_: events.append('validate'))
+    monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: None)
 
     sync.merge_release(run, release('v1'), 'upstream-commit')
 
@@ -158,28 +164,42 @@ def test_upstream_tags_fetch_disables_tag_autofollowing():
 
     sync.ensure_upstream_tags(run, 'https://example.invalid/upstream.git')
 
-    assert ('git', 'fetch', '--no-tags', 'upstream', '+refs/tags/*:refs/upstream-tags/*') in [
-        call[0] for call in run.calls
-    ]
+    assert ('git', 'fetch', '--no-tags', 'upstream', '+refs/tags/*:refs/upstream-tags/*',
+            '+refs/heads/master:refs/upstream-master') in [call[0] for call in run.calls]
 
 
-def test_release_asset_names_parses_gh_response():
+def test_fork_release_state_parses_gh_response():
     run = runner_for({
-        ('gh', 'release', 'view', 'v1', '--repo', 'fork', '--json', 'assets'):
-        completed('gh', stdout=json.dumps({'assets': [{'name': 'one.zip'}, {'name': 'two.zip'}]}))
+        ('gh', 'release', 'view', 'v1', '--repo', 'fork', '--json', 'assets,isDraft'):
+        completed('gh', stdout=json.dumps({'assets': [{'name': 'one.zip'}, {'name': 'two.zip'}], 'isDraft': True}))
     })
 
-    assert sync.release_asset_names(run, 'fork', 'v1') == {'one.zip', 'two.zip'}
+    assert sync.fork_release_state(run, 'fork', 'v1') == fork_state({'one.zip', 'two.zip'}, draft=True)
 
 
-def test_release_asset_names_rejects_malformed_gh_response():
+def test_fork_release_state_distinguishes_absent_from_other_gh_failures():
+    missing = runner_for({
+        ('gh', 'release', 'view', 'v1', '--repo', 'fork', '--json', 'assets,isDraft'):
+        completed('gh', 1, stderr='release not found')
+    })
+    failing = runner_for({
+        ('gh', 'release', 'view', 'v1', '--repo', 'fork', '--json', 'assets,isDraft'):
+        completed('gh', 1, stderr='HTTP 429')
+    })
+
+    assert sync.fork_release_state(missing, 'fork', 'v1') is None
+    with pytest.raises(sync.SyncError, match='could not read fork release'):
+        sync.fork_release_state(failing, 'fork', 'v1')
+
+
+def test_fork_release_state_rejects_malformed_gh_response():
     run = runner_for({
-        ('gh', 'release', 'view', 'v1', '--repo', 'fork', '--json', 'assets'):
+        ('gh', 'release', 'view', 'v1', '--repo', 'fork', '--json', 'assets,isDraft'):
         completed('gh', stdout='not json')
     })
 
-    with pytest.raises(sync.SyncError, match='could not parse assets'):
-        sync.release_asset_names(run, 'fork', 'v1')
+    with pytest.raises(sync.SyncError, match='could not parse state'):
+        sync.fork_release_state(run, 'fork', 'v1')
 
 
 def test_create_release_copies_upstream_title_notes_and_prerelease_flag():
@@ -210,7 +230,8 @@ def test_publish_release_skips_when_expected_asset_already_exists(monkeypatch):
     item = release('v1')
     monkeypatch.setattr(sync, 'expected_asset_name', lambda *_: 'addon.zip')
 
-    assert sync.publish_release(lambda args, cwd=None: completed(args), 'fork', item, False, {'addon.zip'}) is False
+    assert sync.publish_release(lambda args, cwd=None: completed(args), 'fork', item, False,
+                                fork_state({'addon.zip'})) is False
 
 
 def test_publish_release_uploads_missing_asset_to_existing_release(monkeypatch, tmp_path):
@@ -225,7 +246,7 @@ def test_publish_release_uploads_missing_asset_to_existing_release(monkeypatch, 
         calls.append(tuple(args))
         return completed(args)
 
-    assert sync.publish_release(run, 'fork', item, False, set()) is True
+    assert sync.publish_release(run, 'fork', item, False, fork_state()) is True
     assert ('gh', 'release', 'upload', 'v1', str(asset), '--repo', 'fork') in calls
 
 
@@ -237,7 +258,7 @@ def test_sync_bootstraps_an_already_merged_baseline(monkeypatch):
     monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [item])
     monkeypatch.setattr(sync, 'upstream_commit', lambda *_: 'upstream-commit')
     monkeypatch.setattr(sync, 'is_ancestor', lambda *_: True)
-    monkeypatch.setattr(sync, 'release_asset_names', lambda *_: None)
+    monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
     monkeypatch.setattr(sync, 'validate_bootstrap', lambda *_: events.append('validate'))
     monkeypatch.setattr(sync, 'tag_and_push', lambda *_args, **kwargs: events.append('tag'))
@@ -255,22 +276,25 @@ def test_sync_merges_new_releases_after_skipping_complete_baseline(monkeypatch):
     monkeypatch.setattr(sync, 'ensure_upstream_tags', lambda *_: None)
     monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [old, new])
     monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: tag)
-    monkeypatch.setattr(sync, 'is_ancestor', lambda _run, commit: commit == 'v1')
-    monkeypatch.setattr(sync, 'release_asset_names',
-                        lambda _run, _repo, tag: {'v1.zip'} if tag == 'v1' else None)
+    monkeypatch.setattr(sync, 'is_ancestor',
+                        lambda _run, commit, ref='HEAD': (ref == 'HEAD' and commit == 'v1') or
+                        (commit, ref) == ('v1', 'v2'))
+    monkeypatch.setattr(sync, 'fork_release_state',
+                        lambda _run, _repo, tag: fork_state({'v1.zip'}) if tag == 'v1' else None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda _run, tag: tag == 'v1')
     monkeypatch.setattr(sync, 'fetch_fork_tag', lambda _run, tag: events.append(('fetch-tag', tag)))
+    monkeypatch.setattr(sync, 'validate_existing_fork_tag', lambda *_: events.append('validate-tag'))
     monkeypatch.setattr(sync, 'merge_release', lambda *_: events.append('merge'))
     monkeypatch.setattr(sync, 'tag_and_push', lambda *_args, **kwargs: events.append('tag'))
 
-    def publish(_run, _repo, item, dry_run, assets):
-        events.append(('publish', item.tag, assets))
-        return assets is None
+    def publish(_run, _repo, item, dry_run, state):
+        events.append(('publish', item.tag, state))
+        return state is None
 
     monkeypatch.setattr(sync, 'publish_release', publish)
 
     assert sync.sync(run=lambda args, cwd=None: completed(args)) == 1
-    assert ('publish', 'v1', {'v1.zip'}) in events
+    assert ('publish', 'v1', fork_state({'v1.zip'})) in events
     assert 'merge' in events
     assert events.index('merge') < events.index('tag') < events.index(('publish', 'v2', None))
 
@@ -319,9 +343,22 @@ def test_validate_release_state_compares_the_merged_worktree_not_head(monkeypatc
         return completed(args)
 
     monkeypatch.setattr(sync, 'validate', lambda *_: validated.append(True))
+    monkeypatch.setattr(sync, 'validate_nexus_compatibility_in_worktree', lambda: None)
     sync.validate_release_state(run, 'upstream-commit')
 
     assert validated == [True]
     (addon_dir / 'addon.xml').write_text('<addon version="1.0.0"/>', encoding='utf-8')
     with pytest.raises(sync.SyncError, match='merged tree'):
         sync.validate_release_state(run, 'upstream-commit')
+
+
+def test_mainline_selection_skips_later_old_line_releases(monkeypatch):
+    releases = [release('v1'), release('v7-hotfix', '2026-01-02T00:00:00Z'),
+                release('v2', '2026-01-03T00:00:00Z')]
+    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: tag)
+    monkeypatch.setattr(sync, 'is_ancestor',
+                        lambda _run, commit, ref='HEAD': (commit, ref) == ('v1', 'v2'))
+
+    selected = sync.mainline_releases_from_baseline(lambda args, cwd=None: completed(args), releases, releases[0])
+
+    assert [item.tag for item in selected] == ['v1', 'v2']
