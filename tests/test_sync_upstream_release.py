@@ -547,3 +547,39 @@ def test_merge_tree_squash_chain_handles_sequential_upstream_edits(monkeypatch, 
     assert (repo / 'fork.txt').read_text(encoding='utf-8') == 'fork\n'
     assert sync.upstream_commit_trailer(run, 'HEAD') == beta17
     assert beta16 in sync.synced_upstream_commits(run)
+
+
+def test_merge_tree_uncontrolled_conflict_leaves_worktree_unchanged(monkeypatch, tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+
+    def git(*args, check=True):
+        result = subprocess.run(('git', '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test') + args,
+                                cwd=repo, text=True, capture_output=True)
+        if check and result.returncode:
+            raise AssertionError('git %s failed: %s' % (args, result.stderr))
+        return result
+
+    subprocess.run(('git', 'init', '-q', '-b', 'master'), cwd=repo, check=True, capture_output=True)
+    (repo / 'conflicted.txt').write_text('base\n', encoding='utf-8')
+    git('add', 'conflicted.txt')
+    git('commit', '-qm', 'base')
+    base = git('rev-parse', 'HEAD').stdout.strip()
+    git('checkout', '-q', '-b', 'upstream')
+    (repo / 'conflicted.txt').write_text('upstream\n', encoding='utf-8')
+    git('commit', '-qam', 'upstream')
+    upstream = git('rev-parse', 'HEAD').stdout.strip()
+    git('checkout', '-q', 'master')
+    (repo / 'conflicted.txt').write_text('fork\n', encoding='utf-8')
+    git('commit', '-qam', 'fork')
+    before_status = git('status', '--porcelain').stdout
+
+    def run(args, cwd=None):
+        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
+
+    monkeypatch.chdir(repo)
+    with pytest.raises(sync.SyncError, match='conflicts: conflicted.txt'):
+        sync.prepare_merge(run, release('v1'), base, upstream)
+
+    assert (repo / 'conflicted.txt').read_text(encoding='utf-8') == 'fork\n'
+    assert git('status', '--porcelain').stdout == before_status

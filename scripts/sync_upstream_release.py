@@ -325,6 +325,9 @@ def prepare_merge(run, release, base_commit, commit):
     result = run(('git', 'merge-tree', '--write-tree', '--merge-base', base_commit, '--name-only', 'HEAD', commit),
                  None)
     detail = (result.stderr or result.stdout or '').strip()
+    if result.returncode not in (0, 1):
+        raise SyncError('upstream release %s could not be merged%s; no release was published' %
+                        (release.tag, ': ' + detail if detail else ''))
     try:
         tree, conflicts = merge_tree_result(result.stdout)
     except SyncError:
