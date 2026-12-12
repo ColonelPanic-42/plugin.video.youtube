@@ -17,21 +17,25 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: upstream-release-sync
   cancel-in-progress: false
 
 jobs:
-  sync:
+  validate:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      count: ${{ steps.sync.outputs.count }}
+      releases: ${{ steps.sync.outputs.releases }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: master
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -45,14 +49,15 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-      - name: Synchronize upstream releases
+      - name: Validate upstream releases
+        id: sync
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SYNC_TAG: ${{ github.event.inputs.tag || '' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         shell: bash
         run: |
-          args=()
+          args=(--validate-only)
           if [ -n "$SYNC_TAG" ]; then
             args+=(--tag "$SYNC_TAG")
           fi
@@ -60,3 +65,32 @@ jobs:
             args+=(--dry-run)
           fi
           python3 scripts/sync_upstream_release.py "${args[@]}"
+
+  publish:
+    needs: validate
+    if: needs.validate.outputs.count != '0' && (github.event.inputs.dry_run || 'false') != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure merge identity
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Publish validated upstream releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VALIDATED_RELEASES: ${{ needs.validate.outputs.releases }}
+        shell: bash
+        run: python3 scripts/sync_upstream_release.py --publish-validated "$VALIDATED_RELEASES"

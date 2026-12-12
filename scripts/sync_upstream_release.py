@@ -36,6 +36,11 @@ VALIDATION_COMMANDS = (
     ('python3', '-m', 'pytest', '-q'),
 )
 
+# Captured before any upstream merge. Publishing executes this trusted fork copy, never a possibly-updated upstream
+# scripts/package.py from the merged tree.
+with open('scripts/package.py', 'rb') as _packager_file:
+    TRUSTED_PACKAGER_SOURCE = _packager_file.read()
+
 
 class SyncError(RuntimeError):
     """An expected synchronization failure, safe to show in workflow logs."""
@@ -52,6 +57,13 @@ class Release(NamedTuple):
 class ForkRelease(NamedTuple):
     assets: frozenset
     draft: bool
+
+
+class ValidatedRelease(NamedTuple):
+    tag: str
+    upstream_commit: str
+    tree: str
+    base_commit: str = None
 
 
 def default_runner(args, cwd=None):
@@ -285,52 +297,52 @@ def normalize_fork_controlled_paths(run):
             run_checked(run, ('git', 'checkout', '-q', 'HEAD', '--', path))
 
 
-def unmerged_stages(run, path):
-    output = run_checked(run, ('git', 'ls-files', '-u', '--', path))
-    return {int(line.split('\t', 1)[0].split()[2]) for line in output.splitlines() if line}
-
-
-def resolve_fork_controlled_conflicts(run, paths):
-    for path in paths:
-        stages = unmerged_stages(run, path)
-        if 2 in stages:
-            run_checked(run, ('git', 'checkout', '--ours', '--', path))
-            run_checked(run, ('git', 'add', '--', path))
-        else:
-            # Modify/delete conflicts for files the fork deliberately deleted have no stage-2 entry.
-            run_checked(run, ('git', 'rm', '-f', '-q', '--ignore-unmatch', '--', path))
+def merge_tree_result(output):
+    lines = output.splitlines()
+    if not lines or not lines[0].strip():
+        raise SyncError('git merge-tree did not report a result tree')
+    conflicts = []
+    for line in lines[1:]:
+        if not line:
+            break
+        conflicts.append(line)
+    return lines[0].strip(), conflicts
 
 
 def abort_merge(run):
-    run(('git', 'merge', '--abort'), None)
+    # The workflow verifies that the repository is clean before applying a merge tree, so resetting discards only
+    # the failed synchronization state.
+    run(('git', 'reset', '--hard', '-q', 'HEAD'), None)
 
 
-def prepare_merge(run, release, commit):
-    result = run(('git', 'merge', '--no-commit', '--no-ff', commit), None)
-    if result.returncode != 0:
-        conflicts = conflicted_paths(run)
-        if not conflicts or not all(is_fork_controlled(path) for path in conflicts):
-            abort_merge(run)
-            detail = (result.stderr or result.stdout or '').strip()
-            raise SyncError('upstream release %s did not merge cleanly%s; no release was published' %
-                            (release.tag, ': ' + detail if detail else ''))
-        resolve_fork_controlled_conflicts(run, conflicts)
+def prepare_merge(run, release, base_commit, commit):
+    """Three-way-merge the upstream release into the worktree without making upstream commits reachable.
+
+    An explicit merge base is essential: upstream commits are squashed into fork commits, so normal merge-base
+    discovery cannot see that an earlier upstream release is already incorporated. Using the recorded upstream base
+    also means a fork-only divergence is the only thing that can conflict.
+    """
+    result = run(('git', 'merge-tree', '--write-tree', '--merge-base', base_commit, '--name-only', 'HEAD', commit),
+                 None)
+    detail = (result.stderr or result.stdout or '').strip()
+    try:
+        tree, conflicts = merge_tree_result(result.stdout)
+    except SyncError:
+        raise SyncError('upstream release %s could not be merged%s; no release was published' %
+                        (release.tag, ': ' + detail if detail else '')) from None
+    if conflicts and not all(is_fork_controlled(path) for path in conflicts):
+        raise SyncError('upstream release %s did not merge cleanly; conflicts: %s' %
+                        (release.tag, ', '.join(conflicts)))
+    if result.returncode != 0 and not conflicts:
+        raise SyncError('upstream release %s could not be merged%s; no release was published' %
+                        (release.tag, ': ' + detail if detail else ''))
+    # Controlled-path conflicts are resolved wholesale below: the fork owns those paths and never adopts upstream
+    # versions. Everything else must have merged cleanly.
+    run_checked(run, ('git', 'read-tree', '--reset', '-u', tree))
     normalize_fork_controlled_paths(run)
 
 
-def merge_release(run, release, commit):
-    prepare_merge(run, release, commit)
-    try:
-        validate_release_state(run, commit)
-    except Exception:
-        abort_merge(run)
-        raise
-    run_checked(run, ('git', 'commit', '-m', 'Merge upstream release %s' % release.tag))
-
-
 def validate_bootstrap(run, commit):
-    if not is_ancestor(run, commit):
-        raise SyncError('bootstrap expected the upstream release commit to already be merged')
     validate_release_state(run, commit)
 
 
@@ -355,18 +367,36 @@ def fetch_fork_tag(run, tag):
     run_checked(run, ('git', 'fetch', 'origin', f'+refs/tags/{tag}:refs/tags/{tag}'))
 
 
+def upstream_commit_trailer(run, ref):
+    output = run_checked(run, ('git', 'show', '-s', '--format=%(trailers:key=Upstream-Commit,valueonly)', ref))
+    return output.strip()
+
+
+def commit_records_upstream_release(run, fork_commit, upstream_release_commit):
+    return (is_ancestor(run, upstream_release_commit, fork_commit) or
+            upstream_commit_trailer(run, fork_commit) == upstream_release_commit)
+
+
+def synced_upstream_commits(run):
+    output = run_checked(run, ('git', 'log', '-100', '--format=%(trailers:key=Upstream-Commit,valueonly)', 'HEAD'))
+    return {line.strip() for line in output.splitlines() if line.strip()}
+
+
+def upstream_commit_incorporated(run, commit):
+    return is_ancestor(run, commit) or commit in synced_upstream_commits(run)
+
+
 def validate_existing_fork_tag(run, release, upstream_release_commit):
     """Reject accidental upstream tags before reusing a same-named fork tag for recovery.
 
-    A valid automated tag is a fork-only commit on origin/master, descends from the upstream release commit, and is
-    not itself part of upstream master (every upstream commit becomes an ancestor of fork master after a merge, so the
-    upstream-master exclusion is essential).
+    A valid automated tag is a fork-only commit on origin/master, records the intended upstream release (through the
+    squash-commit trailer or the initial true-merge bootstrap), and is not itself part of upstream master.
     """
     tag_commit = local_tag_commit(run, release.tag)
     if not tag_commit:
         raise SyncError('fork tag %s could not be resolved locally' % release.tag)
-    if not is_ancestor(run, upstream_release_commit, tag_commit):
-        raise SyncError('fork tag %s does not contain its upstream release commit' % release.tag)
+    if not commit_records_upstream_release(run, tag_commit, upstream_release_commit):
+        raise SyncError('fork tag %s does not record its upstream release commit' % release.tag)
     if not is_ancestor(run, tag_commit, 'origin/master'):
         raise SyncError('fork tag %s is not part of origin/master' % release.tag)
     if is_ancestor(run, tag_commit, 'refs/upstream-master'):
@@ -376,15 +406,31 @@ def validate_existing_fork_tag(run, release, upstream_release_commit):
     validate_nexus_compatibility_at(run, tag_commit)
 
 
+def copy_addon_tree_without_symlinks(source, destination):
+    for dirpath, dirnames, filenames in os.walk(source):
+        for name in dirnames + filenames:
+            if os.path.islink(os.path.join(dirpath, name)):
+                raise SyncError('add-on trees containing symlinks cannot be packaged safely: %s' %
+                                os.path.join(dirpath, name))
+    shutil.copytree(source, destination)
+
+
 def build_release_asset(run, tag, destination_root='dist-releases'):
-    """Package the exact fork tag in a temporary worktree and return the copied zip path."""
+    """Package the exact fork tag using the trusted pre-merge packager, returning the copied zip path."""
     os.makedirs(destination_root, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp_dir:
         worktree = os.path.join(temp_dir, 'source')
+        package_root = os.path.join(temp_dir, 'package')
+        package_scripts = os.path.join(package_root, 'scripts')
+        os.makedirs(package_scripts)
+        with open(os.path.join(package_scripts, 'package.py'), 'wb') as packager:
+            packager.write(TRUSTED_PACKAGER_SOURCE)
         run_checked(run, ('git', 'worktree', 'add', '--detach', worktree, 'refs/tags/%s' % tag))
         try:
-            run_checked(run, ('python3', 'scripts/package.py', '--output', 'dist'), cwd=worktree)
-            archives = glob.glob(os.path.join(worktree, 'dist', 'plugin.video.youtube-*.zip'))
+            copy_addon_tree_without_symlinks(os.path.join(worktree, 'plugin.video.youtube'),
+                                             os.path.join(package_root, 'plugin.video.youtube'))
+            run_checked(run, ('python3', 'scripts/package.py', '--output', 'dist'), cwd=package_root)
+            archives = glob.glob(os.path.join(package_root, 'dist', 'plugin.video.youtube-*.zip'))
             if len(archives) != 1:
                 raise SyncError('expected one packaged zip for %s, found %d' % (tag, len(archives)))
             destination = os.path.join(os.path.abspath(destination_root), os.path.basename(archives[0]))
@@ -460,61 +506,171 @@ def mainline_releases_from_baseline(run, releases, baseline):
 
 def choose_releases(run, upstream_repo, explicit_tag):
     releases = upstream_releases(run, upstream_repo)
+    if not releases:
+        raise SyncError('upstream has no published releases')
+    baseline = newest_ancestor(releases,
+                               lambda release: upstream_commit_incorporated(run, upstream_commit(run, release.tag)))
     if explicit_tag:
         matching = [release for release in releases if release.tag == explicit_tag]
         if not matching:
             raise SyncError('upstream has no published release tagged %s' % explicit_tag)
-        return matching, None
-    if not releases:
-        raise SyncError('upstream has no published releases')
-    baseline = newest_ancestor(releases, lambda release: is_ancestor(run, upstream_commit(run, release.tag)))
+        return matching, baseline
     if baseline is None:
-        raise SyncError('no upstream release is an ancestor of this fork; cannot choose a synchronization baseline')
+        raise SyncError('no upstream release is recorded in this fork; cannot choose a synchronization baseline')
     return mainline_releases_from_baseline(run, releases, baseline), baseline
 
 
-def sync(run=default_runner, upstream_repo=UPSTREAM_REPO, fork_repo=FORK_REPO, branch='master',
-         upstream_url=UPSTREAM_URL, explicit_tag=None, dry_run=False):
+def tree_at(run, ref):
+    return run_checked(run, ('git', 'rev-parse', '--verify', ref + '^{tree}')).strip()
+
+
+def validated_entry(run, release, upstream_release_commit, ref='HEAD', base_commit=None):
+    return ValidatedRelease(tag=release.tag, upstream_commit=upstream_release_commit, tree=tree_at(run, ref),
+                            base_commit=base_commit)
+
+
+def write_validation_output(entries):
+    payload = json.dumps([entry._asdict() for entry in entries], separators=(',', ':'))
+    print('validated releases: %s' % payload)
+    output_path = os.environ.get('GITHUB_OUTPUT')
+    if output_path:
+        with open(output_path, 'a', encoding='utf-8') as output:
+            output.write('count=%d\n' % len(entries))
+            output.write('releases=%s\n' % payload)
+
+
+def parse_validated_releases(payload):
+    try:
+        raw_entries = json.loads(payload)
+        entries = [ValidatedRelease(tag=item['tag'], upstream_commit=item['upstream_commit'], tree=item['tree'],
+                                    base_commit=item.get('base_commit'))
+                   for item in raw_entries]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SyncError('validated release data is invalid') from exc
+    if not all(entry.tag and entry.upstream_commit and entry.tree for entry in entries):
+        raise SyncError('validated release data contains an incomplete entry')
+    return entries
+
+
+def validate_sync(run=default_runner, upstream_repo=UPSTREAM_REPO, fork_repo=FORK_REPO, branch='master',
+                  upstream_url=UPSTREAM_URL, explicit_tag=None, dry_run=False):
+    """Merge and execute untrusted validation in a read-only job, then report exact validated trees."""
     ensure_ready(run, branch)
     ensure_upstream_tags(run, upstream_url)
     targets, baseline = choose_releases(run, upstream_repo, explicit_tag)
     if baseline:
         print('upstream synchronization baseline: %s' % baseline.tag)
     print('candidate upstream releases: %s' % ', '.join(release.tag for release in targets))
-    published = 0
+    validated = []
+    base_commit = upstream_commit(run, baseline.tag) if baseline else None
     for release in targets:
-        state = fork_release_state(run, fork_repo, release.tag)
-        if state is not None:
-            print('%s already has a fork release; checking its asset' % release.tag)
-            if not dry_run:
-                if not fork_tag_exists(run, release.tag):
-                    raise SyncError('fork release %s exists without its tag; manual repair is required' % release.tag)
-                fetch_fork_tag(run, release.tag)
-                validate_existing_fork_tag(run, release, upstream_commit(run, release.tag))
-            if publish_release(run, fork_repo, release, dry_run=dry_run, state=state):
-                published += 1
-            continue
-        if dry_run:
-            print('would synchronize and publish %s' % release.tag)
-            published += 1
-            continue
         commit = upstream_commit(run, release.tag)
-        if fork_tag_exists(run, release.tag):
-            print('%s already has a fork tag; validating it before publishing any missing release' % release.tag)
+        state = fork_release_state(run, fork_repo, release.tag)
+        if dry_run:
+            print('would validate and publish %s' % release.tag)
+            continue
+        if state is not None or fork_tag_exists(run, release.tag):
+            if not fork_tag_exists(run, release.tag):
+                raise SyncError('fork release %s exists without its tag; manual repair is required' % release.tag)
+            print('%s already has a fork tag; validating it' % release.tag)
             fetch_fork_tag(run, release.tag)
             validate_existing_fork_tag(run, release, commit)
-        elif is_ancestor(run, commit):
-            print('%s is already merged; bootstrapping its fork tag and release' % release.tag)
+            if state is not None:
+                expected_asset = expected_asset_name(run, release.tag)
+                if expected_asset in state.assets and not state.draft:
+                    print('%s already has a complete fork release; skipping' % release.tag)
+                    base_commit = commit
+                    continue
+            validated.append(validated_entry(run, release, commit, ref='refs/tags/%s' % release.tag))
+        elif upstream_commit_incorporated(run, commit):
+            print('%s is already incorporated; validating its bootstrap tree' % release.tag)
             validate_bootstrap(run, commit)
-            tag_and_push(run, release.tag, branch, push_branch=False)
+            validated.append(validated_entry(run, release, commit))
         else:
-            print('merging upstream release %s' % release.tag)
-            merge_release(run, release, commit)
-            tag_and_push(run, release.tag, branch, push_branch=True)
-        if publish_release(run, fork_repo, release, dry_run=False, state=None):
+            print('merging and validating upstream release %s' % release.tag)
+            if base_commit is None:
+                raise SyncError('no incorporated upstream base is available for merging %s' % release.tag)
+            merge_release(run, release, base_commit, commit)
+            validated.append(validated_entry(run, release, commit, base_commit=base_commit))
+        base_commit = commit
+    write_validation_output(validated)
+    if dry_run:
+        print('dry run: no validation output was produced')
+    elif not validated:
+        print('upstream releases are already synchronized')
+    return len(validated)
+
+
+def commit_merge(run, release, upstream_release_commit):
+    message = ('Backport upstream release %s\n\nUpstream-Commit: %s' % (release.tag, upstream_release_commit))
+    run_checked(run, ('git', 'commit', '-m', message))
+
+
+def merge_release(run, release, base_commit, commit):
+    prepare_merge(run, release, base_commit, commit)
+    try:
+        validate_release_state(run, commit)
+    except Exception:
+        abort_merge(run)
+        raise
+    commit_merge(run, release, commit)
+
+
+def merge_validated_release(run, release, entry):
+    """Recreate a validated merge without executing any merged code, requiring the exact validated tree."""
+    if not entry.base_commit:
+        raise SyncError('validated metadata for %s does not record its upstream merge base' % release.tag)
+    prepare_merge(run, release, entry.base_commit, entry.upstream_commit)
+    try:
+        validate_static_release_state(run, entry.upstream_commit)
+        actual_tree = run_checked(run, ('git', 'write-tree')).strip()
+        if actual_tree != entry.tree:
+            raise SyncError('merged tree for %s does not match the validated tree' % release.tag)
+    except Exception:
+        abort_merge(run)
+        raise
+    commit_merge(run, release, entry.upstream_commit)
+
+
+def publish_validated_sync(validated_payload, run=default_runner, upstream_repo=UPSTREAM_REPO,
+                           fork_repo=FORK_REPO, branch='master', upstream_url=UPSTREAM_URL):
+    """Push and publish exact validated trees without executing upstream-controlled code."""
+    entries = parse_validated_releases(validated_payload)
+    if not entries:
+        print('no validated releases to publish')
+        return 0
+    ensure_ready(run, branch)
+    ensure_upstream_tags(run, upstream_url)
+    releases = {release.tag: release for release in upstream_releases(run, upstream_repo)}
+    published = 0
+    for entry in entries:
+        release = releases.get(entry.tag)
+        if release is None:
+            raise SyncError('validated upstream release %s is no longer published upstream' % entry.tag)
+        commit = upstream_commit(run, entry.tag)
+        if commit != entry.upstream_commit:
+            raise SyncError('upstream tag %s moved after validation; manual review is required' % entry.tag)
+        state = fork_release_state(run, fork_repo, entry.tag)
+        if fork_tag_exists(run, entry.tag):
+            print('%s already has a fork tag; validating it before publishing' % entry.tag)
+            fetch_fork_tag(run, entry.tag)
+            validate_existing_fork_tag(run, release, commit)
+            if tree_at(run, 'refs/tags/%s' % entry.tag) != entry.tree:
+                raise SyncError('fork tag %s does not match the validated tree' % entry.tag)
+        elif upstream_commit_incorporated(run, commit):
+            print('%s is already incorporated; bootstrapping its fork tag and release' % entry.tag)
+            validate_static_release_state(run, commit)
+            if tree_at(run, 'HEAD') != entry.tree:
+                raise SyncError('master no longer matches the validated bootstrap tree for %s' % entry.tag)
+            tag_and_push(run, entry.tag, branch, push_branch=False)
+        else:
+            print('recreating validated merge for upstream release %s' % entry.tag)
+            merge_validated_release(run, release, entry)
+            tag_and_push(run, entry.tag, branch, push_branch=True)
+        if publish_release(run, fork_repo, release, dry_run=False, state=state):
             published += 1
     if not published:
-        print('upstream releases are already synchronized')
+        print('validated releases were already published')
     return published
 
 
@@ -524,12 +680,23 @@ def main(argv=None):
     parser.add_argument('--fork-repo', default=FORK_REPO)
     parser.add_argument('--branch', default='master')
     parser.add_argument('--tag', help='synchronize one upstream release tag instead of discovering pending releases')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--validate-only', action='store_true',
+                      help='merge and validate in a read-only job, producing validated tree metadata')
+    mode.add_argument('--publish-validated',
+                      help='JSON metadata from --validate-only to push and publish without executing merged code')
     parser.add_argument('--dry-run', action='store_true',
-                        help='show what would be synchronized without changing anything')
+                        help='show what would be validated without changing anything')
     args = parser.parse_args(argv)
     try:
-        sync(explicit_tag=args.tag, dry_run=args.dry_run,
-             upstream_repo=args.upstream_repo, fork_repo=args.fork_repo, branch=args.branch)
+        if args.validate_only:
+            validate_sync(explicit_tag=args.tag, dry_run=args.dry_run,
+                          upstream_repo=args.upstream_repo, fork_repo=args.fork_repo, branch=args.branch)
+        else:
+            if args.tag or args.dry_run:
+                raise SyncError('--tag and --dry-run are only meaningful with --validate-only')
+            publish_validated_sync(args.publish_validated,
+                                   upstream_repo=args.upstream_repo, fork_repo=args.fork_repo, branch=args.branch)
     except SyncError as exc:
         print('error: %s' % exc, file=sys.stderr)
         return 1

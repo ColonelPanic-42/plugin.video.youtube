@@ -74,15 +74,24 @@ python scripts/package.py
 `Sync Upstream Release` polls upstream once per hour and can also be run manually from the Actions tab. It uses only the
 built-in `GITHUB_TOKEN`. A manual run can be a dry run or can name one upstream tag.
 
-For each upstream release missing here, the workflow merges the exact upstream release commit, verifies that the Nexus
-backport still passes compilation, lint, tests and `kodi-addon-checker --branch nexus`, then pushes `master` and the
-matching tag atomically. It builds the zip from that fork tag and publishes a release with the upstream title, notes and
-prerelease flag. If the release commit is already merged but the fork tag or release is missing, the workflow validates
-and backfills the missing pieces; this also bootstraps the first release for the already-synced upstream baseline.
+The workflow has two isolated jobs. The read-only validation job merges each pending upstream release, verifies that the
+Nexus backport still passes compilation, lint, tests and `kodi-addon-checker --branch nexus`, and reports the exact
+validated tree. The write-capable publishing job recreates only those exact trees, compares their git tree hashes, then
+pushes `master` and the matching tag atomically. It builds the zip from that fork tag using the fork-controlled copy of
+`scripts/package.py` and publishes a release with the upstream title, notes and prerelease flag. If the release content
+is already incorporated but the fork tag or release is missing, the workflow validates and backfills the missing pieces;
+this also bootstraps the first release for the already-synced upstream baseline.
 
-A merge conflict, version mismatch or validation failure aborts before anything is pushed or published, leaving the
-conflict for manual resolution. A failure after a successful push is recoverable: the next run reuses the fork tag and
-creates or repairs the missing release asset.
+Upstream changes are applied as squash commits recording an `Upstream-Commit:` trailer rather than as merge commits that
+retain upstream parents. This is deliberate: `GITHUB_TOKEN` cannot push commits that write `.github/workflows`, and
+GitHub checks the pushed history, not merely the final tree. The merge therefore uses the previous incorporated upstream
+release as an explicit three-way merge base. `.github/workflows`, `.gitea` and `scripts/package.py` are owned by this
+fork and are reset to the fork version during synchronization, so upstream changes to them are not adopted.
+
+A merge conflict outside those fork-controlled paths, version mismatch or validation failure aborts before anything is
+pushed or published, leaving the conflict for manual resolution. Controlled-path conflicts resolve in the fork's favor.
+A failure after a successful push is recoverable: the next run validates the fork tag before reusing it and creates or
+repairs the missing release asset, including completing a draft release left by an interrupted upload.
 
 Operational caveats:
 
