@@ -519,10 +519,30 @@ def choose_releases(run, upstream_repo, explicit_tag):
         matching = [release for release in releases if release.tag == explicit_tag]
         if not matching:
             raise SyncError('upstream has no published release tagged %s' % explicit_tag)
+        if baseline is not None:
+            baseline_commit = upstream_commit(run, baseline.tag)
+            candidate_commit = upstream_commit(run, matching[0].tag)
+            if not is_ancestor(run, baseline_commit, candidate_commit):
+                raise SyncError('upstream release %s does not descend from the %s mainline; refusing to downgrade' %
+                                (matching[0].tag, baseline.tag))
         return matching, baseline
     if baseline is None:
         raise SyncError('no upstream release is recorded in this fork; cannot choose a synchronization baseline')
     return mainline_releases_from_baseline(run, releases, baseline), baseline
+
+
+def latest_incorporated_base_before(run, releases, target_tag):
+    """The newest incorporated upstream release published before target_tag, or None."""
+    tags = [release.tag for release in releases]
+    try:
+        before = releases[:tags.index(target_tag)]
+    except ValueError:
+        before = releases
+    for candidate in reversed(before):
+        commit = upstream_commit(run, candidate.tag)
+        if upstream_commit_incorporated(run, commit):
+            return commit
+    return None
 
 
 def tree_at(run, ref):
@@ -570,41 +590,51 @@ def validate_sync(run=default_runner, upstream_repo=UPSTREAM_REPO, fork_repo=FOR
     print('candidate upstream releases: %s' % ', '.join(release.tag for release in targets))
     validated = []
     base_commit = upstream_commit(run, baseline.tag) if baseline else None
+    failure = None
     for release in targets:
         commit = upstream_commit(run, release.tag)
         state = fork_release_state(run, fork_repo, release.tag)
         if dry_run:
             print('would validate and publish %s' % release.tag)
             continue
-        if state is not None or fork_tag_exists(run, release.tag):
-            if not fork_tag_exists(run, release.tag):
-                raise SyncError('fork release %s exists without its tag; manual repair is required' % release.tag)
-            print('%s already has a fork tag; validating it' % release.tag)
-            fetch_fork_tag(run, release.tag)
-            validate_existing_fork_tag(run, release, commit)
-            if state is not None:
-                expected_asset = expected_asset_name(run, release.tag)
-                if expected_asset in state.assets and not state.draft:
-                    print('%s already has a complete fork release; skipping' % release.tag)
-                    base_commit = commit
-                    continue
-            validated.append(validated_entry(run, release, commit, ref='refs/tags/%s' % release.tag))
-        elif upstream_commit_incorporated(run, commit):
-            print('%s is already incorporated; validating its bootstrap tree' % release.tag)
-            validate_bootstrap(run, commit)
-            validated.append(validated_entry(run, release, commit))
-        else:
-            print('merging and validating upstream release %s' % release.tag)
-            if base_commit is None:
-                raise SyncError('no incorporated upstream base is available for merging %s' % release.tag)
-            merge_release(run, release, base_commit, commit)
-            validated.append(validated_entry(run, release, commit, base_commit=base_commit))
+        try:
+            if state is not None or fork_tag_exists(run, release.tag):
+                if not fork_tag_exists(run, release.tag):
+                    raise SyncError('fork release %s exists without its tag; manual repair is required' % release.tag)
+                print('%s already has a fork tag; validating it' % release.tag)
+                fetch_fork_tag(run, release.tag)
+                validate_existing_fork_tag(run, release, commit)
+                if state is not None:
+                    expected_asset = expected_asset_name(run, release.tag)
+                    if expected_asset in state.assets and not state.draft:
+                        print('%s already has a complete fork release; skipping' % release.tag)
+                        base_commit = commit
+                        continue
+                validated.append(validated_entry(run, release, commit, ref='refs/tags/%s' % release.tag))
+            elif upstream_commit_incorporated(run, commit):
+                print('%s is already incorporated; validating its bootstrap tree' % release.tag)
+                validate_bootstrap(run, commit)
+                validated.append(validated_entry(run, release, commit))
+            else:
+                print('merging and validating upstream release %s' % release.tag)
+                if base_commit is None:
+                    raise SyncError('no incorporated upstream base is available for merging %s' % release.tag)
+                merge_release(run, release, base_commit, commit)
+                validated.append(validated_entry(run, release, commit, base_commit=base_commit))
+        except Exception as exc:
+            # Even an unexpected failure must not discard entries already validated: publishing those entries is
+            # safer than repeatedly blocking them behind the first bad newer release.
+            failure = exc
+            print('validation stopped at %s; already-validated releases will still be reported' % release.tag)
+            break
         base_commit = commit
     write_validation_output(validated)
     if dry_run:
         print('dry run: no validation output was produced')
-    elif not validated:
+    elif not validated and failure is None:
         print('upstream releases are already synchronized')
+    if failure is not None:
+        raise failure
     return len(validated)
 
 
@@ -648,7 +678,8 @@ def publish_validated_sync(validated_payload, run=default_runner, upstream_repo=
         return 0
     ensure_ready(run, branch)
     ensure_upstream_tags(run, upstream_url)
-    releases = {release.tag: release for release in upstream_releases(run, upstream_repo)}
+    ordered_releases = upstream_releases(run, upstream_repo)
+    releases = {release.tag: release for release in ordered_releases}
     published = 0
     for entry in entries:
         release = releases.get(entry.tag)
@@ -672,6 +703,11 @@ def publish_validated_sync(validated_payload, run=default_runner, upstream_repo=
             tag_and_push(run, entry.tag, branch, push_branch=False)
         else:
             print('recreating validated merge for upstream release %s' % entry.tag)
+            derived_base = latest_incorporated_base_before(run, ordered_releases, entry.tag)
+            if derived_base is None:
+                raise SyncError('no incorporated upstream base is available for publishing %s' % entry.tag)
+            if entry.base_commit != derived_base:
+                raise SyncError('validated merge base for %s does not match the fork state' % entry.tag)
             merge_validated_release(run, release, entry)
             tag_and_push(run, entry.tag, branch, push_branch=True)
         if publish_release(run, fork_repo, release, dry_run=False, state=state):

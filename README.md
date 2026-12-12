@@ -77,10 +77,11 @@ built-in `GITHUB_TOKEN`. A manual run can be a dry run or can name one upstream 
 The workflow has two isolated jobs. The read-only validation job merges each pending upstream release, verifies that the
 Nexus backport still passes compilation, lint, tests and `kodi-addon-checker --branch nexus`, and reports the exact
 validated tree. The write-capable publishing job recreates only those exact trees, compares their git tree hashes, then
-pushes `master` and the matching tag atomically. It builds the zip from that fork tag using the fork-controlled copy of
-`scripts/package.py` and publishes a release with the upstream title, notes and prerelease flag. If the release content
-is already incorporated but the fork tag or release is missing, the workflow validates and backfills the missing pieces;
-this also bootstraps the first release for the already-synced upstream baseline.
+pushes `master` and the matching tag atomically. The workflow starts the synchronizer with Python's isolated `-I` mode
+so merged files in `scripts/` cannot shadow standard-library modules. It builds the zip from that fork tag using the
+fork-controlled copy of `scripts/package.py` and publishes a release with the upstream title, notes and prerelease flag.
+If the release content is already incorporated but the fork tag or release is missing, the workflow validates and
+backfills the missing pieces; this also bootstraps the first release for the already-synced upstream baseline.
 
 Upstream changes are applied as squash commits recording an `Upstream-Commit:` trailer rather than as merge commits that
 retain upstream parents. This is deliberate: `GITHUB_TOKEN` cannot push commits that write `.github/workflows`, and
@@ -91,8 +92,15 @@ upstream changes to them are not adopted.
 
 A merge conflict outside those fork-controlled paths, version mismatch or validation failure aborts before anything is
 pushed or published, leaving the conflict for manual resolution. Controlled-path conflicts resolve in the fork's favor.
+When resolving a release manually, ensure the first-parent commit on `master` contains `Upstream-Commit: <upstream sha>`
+for that release (or that the upstream commit is a true ancestor); otherwise the automation will not recognize the
+release as incorporated and may try to apply it again. An ordinary PR merge commit or a squash commit with an edited
+message is not enough without that trailer.
+
 A failure after a successful push is recoverable: the next run validates the fork tag before reusing it and creates or
-repairs the missing release asset, including completing a draft release left by an interrupted upload.
+repairs the missing release asset, including completing a draft release left by an interrupted upload. If one release
+in a batch fails validation, earlier releases validated in the same run are still published while the workflow itself
+fails, so the bad release remains visible for manual attention without blocking the good earlier releases.
 
 Operational caveats:
 

@@ -67,11 +67,11 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
-          python3 scripts/sync_upstream_release.py "${args[@]}"
+          python3 -I scripts/sync_upstream_release.py "${args[@]}"
 
   publish:
     needs: validate
-    if: needs.validate.outputs.count != '0' && (github.event.inputs.dry_run || 'false') != 'true'
+    if: ${{ !cancelled() && needs.validate.outputs.count != '' && needs.validate.outputs.count != '0' && (github.event.inputs.dry_run || 'false') != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -99,4 +99,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VALIDATED_RELEASES: ${{ needs.validate.outputs.releases }}
         shell: bash
-        run: python3 scripts/sync_upstream_release.py --publish-validated "$VALIDATED_RELEASES"
+        run: python3 -I scripts/sync_upstream_release.py --publish-validated "$VALIDATED_RELEASES"

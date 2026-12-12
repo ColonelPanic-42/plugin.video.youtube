@@ -479,17 +479,18 @@ def test_parse_validated_releases_round_trip_and_rejects_invalid():
 
 
 def test_publish_validated_sync_uses_exact_validated_entry(monkeypatch):
+    baseline = release('v0', '2025-12-31T00:00:00Z')
     item = release('v1')
-    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'tree')
+    entry = sync.ValidatedRelease('v1', 'commit-v1', 'tree', 'commit-v0')
     events = []
     payload = json.dumps([entry._asdict()])
     monkeypatch.setattr(sync, 'ensure_ready', lambda *_: None)
     monkeypatch.setattr(sync, 'ensure_upstream_tags', lambda *_: None)
-    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [item])
-    monkeypatch.setattr(sync, 'upstream_commit', lambda *_: 'upstream-commit')
+    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [baseline, item])
+    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: 'commit-' + tag)
     monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
-    monkeypatch.setattr(sync, 'is_ancestor', lambda *_: False)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'commit-v0')
     monkeypatch.setattr(sync, 'merge_validated_release', lambda _run, _item, actual: events.append(('merge', actual)))
     monkeypatch.setattr(sync, 'tag_and_push', lambda *_args, **kwargs: events.append('push'))
     monkeypatch.setattr(sync, 'publish_release', lambda *_args, **kwargs: events.append('publish') or True)
@@ -621,8 +622,9 @@ def test_merge_validated_release_rejects_tree_mismatch_before_commit(monkeypatch
 
 
 def test_publish_validated_sync_does_not_publish_when_push_is_rejected(monkeypatch):
+    baseline = release('v0', '2025-12-31T00:00:00Z')
     item = release('v1')
-    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'tree', 'base-commit')
+    entry = sync.ValidatedRelease('v1', 'commit-v1', 'tree', 'commit-v0')
     payload = json.dumps([entry._asdict()])
     events = []
     push = ('git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/master', 'refs/tags/v1:refs/tags/v1')
@@ -631,11 +633,11 @@ def test_publish_validated_sync_does_not_publish_when_push_is_rejected(monkeypat
                       push: completed('push', 1, stderr='denied')})
     monkeypatch.setattr(sync, 'ensure_ready', lambda *_: None)
     monkeypatch.setattr(sync, 'ensure_upstream_tags', lambda *_: None)
-    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [item])
-    monkeypatch.setattr(sync, 'upstream_commit', lambda *_: 'upstream-commit')
+    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [baseline, item])
+    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: 'commit-' + tag)
     monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
-    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda *_: False)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'commit-v0')
     monkeypatch.setattr(sync, 'merge_validated_release', lambda *_: None)
     monkeypatch.setattr(sync, 'publish_release', lambda *_args, **_kwargs: events.append('publish'))
 
@@ -644,3 +646,122 @@ def test_publish_validated_sync_does_not_publish_when_push_is_rejected(monkeypat
 
     assert events == []
     assert push in [call[0] for call in run.calls]
+
+
+def test_isolated_python_ignores_shadowing_modules_in_scripts(tmp_path):
+    scripts = tmp_path / 'scripts'
+    scripts.mkdir()
+    shutil.copy2(os.path.join(ROOT, 'scripts', 'sync_upstream_release.py'), scripts / 'sync_upstream_release.py')
+    shutil.copy2(os.path.join(ROOT, 'scripts', 'package.py'), scripts / 'package.py')
+    marker = tmp_path / 'shadowed'
+    (scripts / 'json.py').write_text('open(%r, "w").write("shadowed")\n' % str(marker), encoding='utf-8')
+
+    result = subprocess.run(('python3', '-I', 'scripts/sync_upstream_release.py', '--help'),
+                            cwd=tmp_path, text=True, capture_output=True, check=False)
+
+    assert result.returncode == 0
+    assert not marker.exists()
+
+
+def test_explicit_tag_must_descend_from_incorporated_baseline(monkeypatch):
+    releases = [release('v1'), release('v2', '2026-01-02T00:00:00Z')]
+    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: releases)
+    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: tag)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'v1')
+    monkeypatch.setattr(sync, 'is_ancestor',
+                        lambda _run, commit, ref='HEAD': (commit, ref) in {('v1', 'v2'), ('v1', 'v1')})
+
+    selected, baseline = sync.choose_releases(lambda args, cwd=None: completed(args), 'upstream', 'v2')
+
+    assert [item.tag for item in selected] == ['v2']
+    assert baseline.tag == 'v1'
+
+
+def test_explicit_old_line_tag_is_rejected(monkeypatch):
+    releases = [release('v1'), release('v2', '2026-01-02T00:00:00Z')]
+    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: releases)
+    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: tag)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'v2')
+    monkeypatch.setattr(sync, 'is_ancestor', lambda *_args, **_kwargs: False)
+
+    with pytest.raises(sync.SyncError, match='refusing to downgrade'):
+        sync.choose_releases(lambda args, cwd=None: completed(args), 'upstream', 'v1')
+
+
+def test_validate_sync_reports_releases_validated_before_a_later_failure(monkeypatch, tmp_path):
+    old = release('v1')
+    good = release('v2', '2026-01-02T00:00:00Z')
+    bad = release('v3', '2026-01-03T00:00:00Z')
+    output_path = tmp_path / 'github-output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output_path))
+    monkeypatch.setattr(sync, 'ensure_ready', lambda *_: None)
+    monkeypatch.setattr(sync, 'ensure_upstream_tags', lambda *_: None)
+    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [old, good, bad])
+    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: tag)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'v1')
+    monkeypatch.setattr(sync, 'is_ancestor', lambda _run, commit, ref='HEAD': commit == 'v1')
+    monkeypatch.setattr(sync, 'fork_release_state',
+                        lambda _run, _repo, tag: fork_state({'v1.zip'}) if tag == 'v1' else None)
+    monkeypatch.setattr(sync, 'fork_tag_exists', lambda _run, tag: tag == 'v1')
+    monkeypatch.setattr(sync, 'fetch_fork_tag', lambda *_: None)
+    monkeypatch.setattr(sync, 'validate_existing_fork_tag', lambda *_: None)
+    monkeypatch.setattr(sync, 'expected_asset_name', lambda *_: 'v1.zip')
+
+    def merge(_run, item, _base, _commit):
+        if item.tag == 'v3':
+            raise sync.SyncError('bad release')
+        return None
+
+    monkeypatch.setattr(sync, 'merge_release', merge)
+    monkeypatch.setattr(sync, 'validated_entry',
+                        lambda _run, item, commit, ref='HEAD', base_commit=None:
+                        sync.ValidatedRelease(item.tag, commit, 'tree-' + item.tag, base_commit))
+
+    with pytest.raises(sync.SyncError, match='bad release'):
+        sync.validate_sync(run=lambda args, cwd=None: completed(args))
+
+    lines = output_path.read_text(encoding='utf-8').splitlines()
+    assert 'count=1' in lines
+    payload = next(line.removeprefix('releases=') for line in lines if line.startswith('releases='))
+    entries = json.loads(payload)
+    assert [entry['tag'] for entry in entries] == ['v2']
+    assert entries[0]['base_commit'] == 'v1'
+
+
+def test_workflow_publish_job_can_use_outputs_from_a_failed_validation_job():
+    workflow_path = os.path.join(ROOT, '.github', 'workflows', 'sync-upstream-release.yml')
+    with open(workflow_path, encoding='utf-8') as handle:
+        workflow = handle.read()
+
+    publish_condition = next(line.split('if:', 1)[1].strip() for line in workflow.splitlines()
+                             if line.strip().startswith('if:') and 'needs.validate.outputs.count' in line)
+    assert '!cancelled()' in publish_condition
+    assert "needs.validate.outputs.count != ''" in publish_condition
+    assert "needs.validate.outputs.count != '0'" in publish_condition
+
+
+def test_latest_incorporated_base_before_uses_newest_prior_release(monkeypatch):
+    releases = [release('v0', '2025-12-30T00:00:00Z'), release('v1', '2025-12-31T00:00:00Z'), release('v2')]
+    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: 'commit-' + tag)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated',
+                        lambda _run, commit: commit in {'commit-v0', 'commit-v1'})
+
+    assert sync.latest_incorporated_base_before(lambda args, cwd=None: completed(args), releases, 'v2') == 'commit-v1'
+
+
+def test_publish_validated_sync_rejects_a_forged_merge_base(monkeypatch):
+    baseline = release('v0', '2025-12-31T00:00:00Z')
+    item = release('v1')
+    entry = sync.ValidatedRelease('v1', 'commit-v1', 'tree', 'forged-base')
+    payload = json.dumps([entry._asdict()])
+    monkeypatch.setattr(sync, 'ensure_ready', lambda *_: None)
+    monkeypatch.setattr(sync, 'ensure_upstream_tags', lambda *_: None)
+    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [baseline, item])
+    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: 'commit-' + tag)
+    monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
+    monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'commit-v0')
+    monkeypatch.setattr(sync, 'merge_validated_release', lambda *_: pytest.fail('forged base must not be used'))
+
+    with pytest.raises(sync.SyncError, match='does not match the fork state'):
+        sync.publish_validated_sync(payload, run=lambda args, cwd=None: completed(args))
