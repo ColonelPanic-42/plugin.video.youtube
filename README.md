@@ -63,6 +63,29 @@ To build an installable zip for Kodi's **Install from zip file**:
 python scripts/package.py
 ```
 
+## Release automation
+
+`Sync Upstream Release` polls upstream once per hour and can also be run manually from the Actions tab. It uses only the
+built-in `GITHUB_TOKEN`. A manual run can be a dry run or can name one upstream tag.
+
+For each upstream release missing here, the workflow merges the exact upstream release commit, verifies that the Nexus
+backport still passes compilation, lint, tests and `kodi-addon-checker --branch nexus`, then pushes `master` and the
+matching tag atomically. It builds the zip from that fork tag and publishes a release with the upstream title, notes and
+prerelease flag. If the release commit is already merged but the fork tag or release is missing, the workflow validates
+and backfills the missing pieces; this also bootstraps the first release for the already-synced upstream baseline.
+
+A merge conflict, version mismatch or validation failure aborts before anything is pushed or published, leaving the
+conflict for manual resolution. A failure after a successful push is recoverable: the next run reuses the fork tag and
+creates or repairs the missing release asset.
+
+Operational caveats:
+
+- GitHub scheduled workflows are best-effort polling, not instant webhook delivery, and GitHub may disable schedules
+  after prolonged repository inactivity. Use the manual Actions run if an immediate sync is needed.
+- The workflow pushes directly to `master`; branch protection that blocks the GitHub Actions bot must be adjusted or
+  the workflow will fail without publishing.
+- Validation is static and unit-test validation, not a fresh Kodi 20 runtime playback test for every upstream release.
+
 ## License
 
 GPL-3.0-only. See [LICENSE](LICENSE).
