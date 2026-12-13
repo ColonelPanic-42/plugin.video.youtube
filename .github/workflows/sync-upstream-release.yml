@@ -2,8 +2,9 @@ name: Sync Upstream Release
 
 on:
   schedule:
-    # Poll once per hour. GitHub schedules are best-effort and can be delayed.
-    - cron: '23 * * * *'
+    # Poll once per hour. GitHub schedules are best-effort and can be delayed or dropped.
+    # Changing this cron value re-registers the schedule if GitHub silently stops dispatching it.
+    - cron: '41 * * * *'
   workflow_dispatch:
     inputs:
       tag:
