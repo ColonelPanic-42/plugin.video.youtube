@@ -105,8 +105,9 @@ workflow itself fails, so the bad release remains visible for manual attention w
 
 Operational caveats:
 
-- GitHub scheduled workflows are best-effort polling, not instant webhook delivery, and GitHub may disable schedules
-  after prolonged repository inactivity. Use the manual Actions run if an immediate sync is needed.
+- GitHub scheduled workflows are best-effort polling, not instant webhook delivery. GitHub may delay or drop scheduled
+  runs, disable them after prolonged repository inactivity, or silently stop dispatching them; changing the cron value
+  re-registers a stopped schedule. Use the manual Actions run if an immediate sync is needed.
 - The workflow pushes directly to `master`; branch protection that blocks the GitHub Actions bot must be adjusted or
   the workflow will fail without publishing.
 - Pushes made with `GITHUB_TOKEN` do not trigger the separate CI workflow, so validation is deliberately performed
