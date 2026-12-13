@@ -98,9 +98,10 @@ release as incorporated and may try to apply it again. An ordinary PR merge comm
 message is not enough without that trailer.
 
 A failure after a successful push is recoverable: the next run validates the fork tag before reusing it and creates or
-repairs the missing release asset, including completing a draft release left by an interrupted upload. If one release
-in a batch fails validation, earlier releases validated in the same run are still published while the workflow itself
-fails, so the bad release remains visible for manual attention without blocking the good earlier releases.
+repairs the missing release asset, including completing a draft release left by an interrupted upload. Asset names are
+compared in the normalized form GitHub stores after upload, since GitHub rewrites characters such as `~` to `.`. If
+one release in a batch fails validation, earlier releases validated in the same run are still published while the
+workflow itself fails, so the bad release remains visible for manual attention without blocking the good earlier releases.
 
 Operational caveats:
 

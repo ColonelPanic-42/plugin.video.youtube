@@ -765,3 +765,59 @@ def test_publish_validated_sync_rejects_a_forged_merge_base(monkeypatch):
 
     with pytest.raises(sync.SyncError, match='does not match the fork state'):
         sync.publish_validated_sync(payload, run=lambda args, cwd=None: completed(args))
+
+
+def test_github_asset_name_matches_platform_normalization():
+    assert sync.github_asset_name('plugin.video.youtube-8.0.0~beta15.zip') == 'plugin.video.youtube-8.0.0.beta15.zip'
+    assert sync.github_asset_name('name with spaces.zip') == 'name.with.spaces.zip'
+    assert sync.github_asset_name('many!!! separators.zip') == 'many.separators.zip'
+    assert sync.github_asset_name('..hidden.zip') == 'default.hidden.zip'
+    assert sync.github_asset_name('café.zip') == 'cafe.zip'
+    with pytest.raises(sync.SyncError, match='no usable characters'):
+        sync.github_asset_name('！！！')
+
+
+def test_expected_asset_name_uses_github_normalized_name():
+    run = runner_for({('git', 'show', 'refs/tags/v1:plugin.video.youtube/addon.xml'):
+                      completed('show', stdout='<addon id="plugin.video.youtube" version="8.0.0~beta15"/>')})
+
+    assert sync.expected_asset_name(run, 'v1') == 'plugin.video.youtube-8.0.0.beta15.zip'
+
+
+def test_publish_release_recognizes_github_normalized_asset_without_reupload(monkeypatch):
+    item = release('v1')
+    run = runner_for({('git', 'show', 'refs/tags/v1:plugin.video.youtube/addon.xml'):
+                      completed('show', stdout='<addon id="plugin.video.youtube" version="8.0.0~beta15"/>')})
+    monkeypatch.setattr(sync, 'build_release_asset', lambda *_args, **_kwargs: pytest.fail('must not rebuild'))
+
+    assert sync.publish_release(run, 'fork', item, False,
+                                fork_state({'plugin.video.youtube-8.0.0.beta15.zip'})) is False
+
+
+def test_build_release_asset_uses_github_normalized_filename(tmp_path):
+    repo = tmp_path / 'repo'
+    addon = repo / 'plugin.video.youtube'
+    scripts = repo / 'scripts'
+    addon.mkdir(parents=True)
+    scripts.mkdir()
+    shutil.copy2(os.path.join(ROOT, 'scripts', 'package.py'), scripts / 'package.py')
+    (addon / 'addon.xml').write_text('<addon id="plugin.video.youtube" version="8.0.0~beta15"/>', encoding='utf-8')
+    (addon / 'test.txt').write_text('release content', encoding='utf-8')
+
+    def git(*args):
+        subprocess.run(('git',) + args, cwd=repo, check=True, capture_output=True)
+
+    subprocess.run(('git', 'init', '-b', 'master'), cwd=repo, check=True, capture_output=True)
+    git('config', 'user.name', 'Test')
+    git('config', 'user.email', 'test@example.invalid')
+    git('add', '.')
+    git('commit', '-m', 'initial')
+    git('tag', 'v1')
+
+    def run(args, cwd=None):
+        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
+
+    target = sync.build_release_asset(run, 'v1', str(tmp_path / 'out'))
+
+    assert os.path.basename(target) == 'plugin.video.youtube-8.0.0.beta15.zip'
+    assert os.path.exists(target)
