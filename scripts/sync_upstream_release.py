@@ -10,10 +10,12 @@ import argparse
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import NamedTuple, Optional
@@ -140,12 +142,30 @@ def addon_version_in_worktree():
         return addon_version(handle.read())
 
 
+def github_asset_name(filename):
+    """The filename GitHub stores for a release asset uploaded as `filename`.
+
+    GitHub transliterates Unicode, replaces runs of characters outside its alphanumeric/_+-@ whitelist with dots,
+    collapses repeated dots, trims boundary dots, and prefixes a leading dot with `default`. The upload API then
+    treats the normalized name as the uniqueness key, so comparing raw local names causes false "missing asset"
+    recovery followed by a collision (for example `~` becomes `.`).
+    """
+    transliterated = (unicodedata.normalize('NFKD', filename).encode('ascii', 'ignore').decode('ascii'))
+    if transliterated.startswith('.'):
+        transliterated = 'default' + transliterated
+    sanitized = re.sub(r'[^A-Za-z0-9\-_+@]+', '.', transliterated)
+    sanitized = re.sub(r'\.{2,}', '.', sanitized).strip('.')
+    if not sanitized:
+        raise SyncError('add-on asset filename %s has no usable characters for GitHub' % filename)
+    return sanitized
+
+
 def expected_asset_name(run, tag):
     xml_text = run_checked(run, ('git', 'show', 'refs/tags/%s:%s' % (tag, ADDON_XML)))
     addon_id, version = addon_metadata(xml_text)
     if not addon_id or not version:
         raise SyncError('add-on id or version is missing at refs/tags/%s' % tag)
-    return '%s-%s.zip' % (addon_id, version)
+    return github_asset_name('%s-%s.zip' % (addon_id, version))
 
 
 def ensure_ready(run, branch):
@@ -438,7 +458,8 @@ def build_release_asset(run, tag, destination_root='dist-releases'):
             archives = glob.glob(os.path.join(package_root, 'dist', 'plugin.video.youtube-*.zip'))
             if len(archives) != 1:
                 raise SyncError('expected one packaged zip for %s, found %d' % (tag, len(archives)))
-            destination = os.path.join(os.path.abspath(destination_root), os.path.basename(archives[0]))
+            destination = os.path.join(os.path.abspath(destination_root),
+                                       github_asset_name(os.path.basename(archives[0])))
             shutil.copy2(archives[0], destination)
             return destination
         finally:
