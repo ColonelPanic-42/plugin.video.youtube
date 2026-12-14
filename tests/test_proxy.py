@@ -132,6 +132,11 @@ def test_no_proxy_sends_directly(monkeypatch, target):
     assert yt_http.send('http://127.0.0.1:%d/' % target) == (200, b'target saw 127.0.0.1:%d' % target)
 
 
+def test_request_direct_bypasses_the_configured_proxy(monkeypatch, target):
+    _use(monkeypatch, proxy.HTTP, 1)  # nowhere valid: reaching the target proves the proxy went unused
+    assert yt_http.request_direct('http://127.0.0.1:%d/' % target) == (200, b'target saw 127.0.0.1:%d' % target)
+
+
 def test_socks5_carries_the_request_and_leaves_the_name_to_the_proxy(monkeypatch, target):
     socks = _socks_server()
     _use(monkeypatch, proxy.SOCKS5, socks.server_address[1])

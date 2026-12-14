@@ -11,7 +11,7 @@ import random
 import string
 import time
 
-from . import auth, http, kodi, sts
+from . import auth, http, kodi, relay, sts
 from .parser import text, walk_dicts
 
 API = 'https://www.youtube.com/youtubei/v1/'
@@ -441,11 +441,10 @@ class InnerTube:
         cpn = new_cpn()
         api = API
         status = {}
+        refused = []
         for client in PLAYER_CLIENTS:
             resp, status = self._player_on(api, video_id, cpn, client)
-            if resp:
-                return resp, client
-            if status.get('status') == 'LOGIN_REQUIRED' and api == API:
+            if not resp and status.get('status') == 'LOGIN_REQUIRED' and api == API:
                 # Usually "Sign in to confirm you're not a bot", which is YouTube judging the
                 # connection rather than the request: player requests go out signed out, and
                 # signed-out requests from shared or flagged addresses (VPN exits above all) get it
@@ -461,11 +460,47 @@ class InnerTube:
                 # one extra request.
                 api = APPS_API
                 resp, status = self._player_on(api, video_id, cpn, client)
-                if resp:
+            if resp:
+                if self._media_playable(resp, client):
                     return resp, client
+                refused.append((resp, client))
+        if refused:
+            # A probe can be wrong for a connection reason of its own; with every client refused, keeping
+            # the first is no worse than the playback attempt made before probing.
+            resp, client = refused[0]
+            kodi.log('player: every media probe failed, trying %s anyway' % client['key'])
+            return resp, client
         reason = unplayable_reason(status)
         raise InnerTubeError(reason or 'unplayable', bot_check=_is_bot_check(status),
                              members_only=_is_members_only(status))
+
+    def _media_playable(self, resp, client):
+        """Whether one mid-stream byte of this response's media comes back. YouTube can answer a player
+        request with direct addresses and then refuse their ranges with HTTP 403 when the connection is
+        required to prove itself (first seen against VISIONOS in #1699). ISA only discovers that after
+        playback has started, so probe before settling on a client; one byte at the audio's midpoint is
+        enough, and stands for the ranges YouTube refuses after the opening buffer. HEAD carries the
+        signed address's checks without downloading the track if the range is ignored, and only 206
+        proves the byte range itself was accepted. The probe takes the player's route: direct unless
+        video is sent through the proxy."""
+        target = media_probe_target(resp.get('streamingData', {}).get('adaptiveFormats', []))
+        if target is None:
+            return True
+        fmt, offset = target
+        headers = {'User-Agent': client['ua'], 'Range': 'bytes=%d-%d' % (offset, offset)}
+        try:
+            if relay.enabled():
+                status, _ = http.request(fmt['url'], headers=headers, method='HEAD', timeout=5,
+                                         priority=self.priority)
+            else:
+                status, _ = http.request_direct(fmt['url'], headers=headers, method='HEAD', timeout=5)
+        except http.HTTPError as exc:
+            kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), exc.status))
+            return False
+        if status == 206:
+            return True
+        kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), status))
+        return False
 
     def _player_on(self, api, video_id, cpn, client):
         """One client's player request. (response, None) when it has streams Kodi can play, else
@@ -496,6 +531,24 @@ def _player_body(video_id, cpn, client):
     if client.get('params'):
         body['params'] = client['params']
     return body
+
+
+def media_probe_target(formats):
+    """(format, byte offset) for a one-byte playback probe: the middle of the smallest audio format with a
+    direct address and a known length, or of the smallest such format at all. None when nothing can be
+    ranged, as with a live stream's formats."""
+    def length(fmt):
+        try:
+            return int(fmt.get('contentLength') or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    ranged = [f for f in formats if f.get('url') and length(f) > 0]
+    if not ranged:
+        return None
+    audio = [f for f in ranged if f.get('mimeType', '').startswith('audio/')]
+    fmt = min(audio or ranged, key=length)
+    return fmt, length(fmt) // 2
 
 
 def unplayable_reason(status):

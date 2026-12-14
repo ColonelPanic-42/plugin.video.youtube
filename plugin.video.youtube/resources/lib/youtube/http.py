@@ -80,13 +80,20 @@ def request_json(url, data=None, headers=None, method=None, timeout=20, priority
     return json.loads(body.decode('utf-8')) if body else {}
 
 
-def send(url, data=None, headers=None, method=None, timeout=20):
-    """Send one request now. Only the broker (and the fallback above) call this."""
+def request_direct(url, data=None, headers=None, method=None, timeout=20):
+    """Send one request without the add-on proxy. For a probe that must take the player's direct route;
+    media hosts aren't paced, and their answers don't belong in the broker's request coalescing."""
+    _pace(url)
+    return send(url, data, headers, method, timeout, use_proxy=False)
+
+
+def send(url, data=None, headers=None, method=None, timeout=20, use_proxy=True):
+    """Send one request now. Only the broker and the direct/fallback paths above call this."""
     headers = dict(headers or {})
     headers.setdefault('Accept-Encoding', 'gzip')
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with _open(req, timeout) as resp:
+        with _open(req, timeout, use_proxy) as resp:
             body = resp.read()
             if resp.headers.get('Content-Encoding') == 'gzip':
                 body = gzip.decompress(body)
@@ -106,9 +113,9 @@ def send(url, data=None, headers=None, method=None, timeout=20):
         raise HTTPError(0, b'', url) from exc
 
 
-def _open(req, timeout):
-    """Open the request through the proxy in the settings, when there is one."""
-    configured = proxy.configured()
+def _open(req, timeout, use_proxy=True):
+    """Open the request through the proxy in the settings when there is one and this request uses it."""
+    configured = proxy.configured() if use_proxy else None
     if configured is None:
         return urllib.request.urlopen(req, timeout=timeout)
     return proxy.opener(configured).open(req, timeout=timeout)
