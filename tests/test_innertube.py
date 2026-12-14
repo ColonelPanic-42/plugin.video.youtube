@@ -136,7 +136,12 @@ def test_media_probe_asks_for_one_midstream_byte_with_the_clients_user_agent(api
     assert api._media_playable(ranged_playable('https://media/one'), innertube.PLAYER_CLIENTS[0])
     assert calls == [('https://media/one/audio', None,
                       {'User-Agent': innertube.PLAYER_CLIENTS[0]['ua'], 'Range': 'bytes=1000-1000'},
-                      None, 5, http.FOREGROUND)]
+                      'HEAD', 5, http.FOREGROUND)]
+
+
+def test_media_probe_rejects_an_answer_that_ignored_the_range(api, monkeypatch):
+    monkeypatch.setattr(http, 'request', lambda *args, **kwargs: (200, b''))
+    assert not api._media_playable(ranged_playable('https://media/one'), innertube.PLAYER_CLIENTS[0])
 
 
 def test_player_skips_a_client_whose_media_refuses_midstream_ranges(api, monkeypatch):

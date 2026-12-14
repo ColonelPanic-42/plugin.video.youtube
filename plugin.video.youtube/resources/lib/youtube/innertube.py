@@ -479,18 +479,21 @@ class InnerTube:
         request with direct addresses and then refuse their ranges with HTTP 403 when the connection is
         required to prove itself (first seen against VISIONOS in #1699). ISA only discovers that after
         playback has started, so probe before settling on a client; one byte at the audio's midpoint is
-        enough, and stands for the ranges YouTube refuses after the opening buffer."""
+        enough, and stands for the ranges YouTube refuses after the opening buffer. HEAD carries the
+        signed address's checks without downloading the track if the range is ignored, and only 206
+        proves the byte range itself was accepted."""
         target = media_probe_target(resp.get('streamingData', {}).get('adaptiveFormats', []))
         if target is None:
             return True
         fmt, offset = target
         headers = {'User-Agent': client['ua'], 'Range': 'bytes=%d-%d' % (offset, offset)}
         try:
-            status, _ = http.request(fmt['url'], headers=headers, timeout=5, priority=self.priority)
+            status, _ = http.request(fmt['url'], headers=headers, method='HEAD', timeout=5,
+                                     priority=self.priority)
         except http.HTTPError as exc:
             kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), exc.status))
             return False
-        if 200 <= status < 300:
+        if status == 206:
             return True
         kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), status))
         return False
