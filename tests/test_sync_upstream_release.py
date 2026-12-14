@@ -874,7 +874,7 @@ def test_merge_validated_release_preserves_true_upstream_parent(monkeypatch, tmp
     assert git('write-tree').stdout.strip() == validated_tree
 
 
-def test_incorporation_requires_explicit_fork_merge_not_mere_true_ancestry():
+def test_incorporation_accepts_explicit_fork_merge_without_trailer():
     commit = 'upstream-commit'
     fork_merge = 'fork-merge'
     output = '%s fork-parent %s\nother-merge fork-parent upstream-side-branch\n' % (fork_merge, commit)
@@ -882,8 +882,6 @@ def test_incorporation_requires_explicit_fork_merge_not_mere_true_ancestry():
         ('git', 'merge-base', '--is-ancestor', commit, 'HEAD'): completed('ancestor'),
         ('git', 'log', '--format=%H %P', '--min-parents=2', 'HEAD', '--not', 'refs/upstream-master'):
         completed('log', stdout=output),
-        ('git', 'show', '-s', '--format=%(trailers:key=Upstream-Commit,valueonly)', fork_merge):
-        completed('show', stdout=commit + '\n'),
     })
 
     assert sync.upstream_commit_incorporated(run, commit)
@@ -898,3 +896,40 @@ def test_true_ancestry_without_explicit_fork_merge_is_not_an_incorporated_releas
     })
 
     assert not sync.upstream_commit_incorporated(run, commit)
+
+
+def test_manual_merge_without_trailer_is_boundary_but_incidental_older_release_is_not(monkeypatch, tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+
+    def git(*args, check=True):
+        result = subprocess.run(('git', '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test') + args,
+                                cwd=repo, text=True, capture_output=True)
+        if check and result.returncode:
+            raise AssertionError('git %s failed: %s' % (args, result.stderr))
+        return result
+
+    subprocess.run(('git', 'init', '-q', '-b', 'master'), cwd=repo, check=True, capture_output=True)
+    (repo / 'version.txt').write_text('base\n', encoding='utf-8')
+    git('add', 'version.txt')
+    git('commit', '-qm', 'base')
+    git('checkout', '-q', '-b', 'upstream')
+    (repo / 'version.txt').write_text('beta17\n', encoding='utf-8')
+    git('commit', '-qam', 'upstream beta17')
+    beta17 = git('rev-parse', 'HEAD').stdout.strip()
+    (repo / 'version.txt').write_text('beta18\n', encoding='utf-8')
+    git('commit', '-qam', 'upstream beta18')
+    beta18 = git('rev-parse', 'HEAD').stdout.strip()
+    git('update-ref', 'refs/upstream-master', beta18)
+    git('checkout', '-q', 'master')
+    (repo / 'fork.txt').write_text('fork\n', encoding='utf-8')
+    git('add', 'fork.txt')
+    git('commit', '-qm', 'fork patch')
+    git('merge', '--no-ff', '-m', 'manual upstream beta18 merge', beta18)
+
+    def run(args, cwd=None):
+        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
+
+    monkeypatch.chdir(repo)
+    assert sync.upstream_commit_incorporated(run, beta18)
+    assert not sync.upstream_commit_incorporated(run, beta17)

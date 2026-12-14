@@ -389,7 +389,8 @@ def upstream_commit_incorporated(run, commit):
 
     True ancestry alone is not sufficient: a newer upstream merge can incidentally contain an older maintenance
     release that was never synchronized into this fork. Require a fork merge commit (outside upstream's own history)
-    whose second parent is the release commit and whose trailer records the same commit.
+    whose second parent is the release commit. The trailer remains useful metadata but is not required for recovery of
+    manually created merges.
     """
     if not is_ancestor(run, commit):
         return False
@@ -397,7 +398,7 @@ def upstream_commit_incorporated(run, commit):
                                'HEAD', '--not', 'refs/upstream-master'))
     for line in output.splitlines():
         parts = line.split()
-        if len(parts) >= 3 and parts[2] == commit and upstream_commit_trailer(run, parts[0]) == commit:
+        if len(parts) >= 3 and parts[2] == commit:
             return True
     return False
 
