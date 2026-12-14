@@ -128,11 +128,29 @@ def ranged_playable(url):
 def test_media_probe_asks_for_one_midstream_byte_with_the_clients_user_agent(api, monkeypatch):
     calls = []
 
+    def direct(url, data=None, headers=None, method=None, timeout=20):
+        calls.append((url, data, headers, method, timeout))
+        return 206, b''
+
+    monkeypatch.setattr(innertube.relay, 'enabled', lambda: False)
+    monkeypatch.setattr(http, 'request_direct', direct)
+    monkeypatch.setattr(http, 'request', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('proxied')))
+    assert api._media_playable(ranged_playable('https://media/one'), innertube.PLAYER_CLIENTS[0])
+    assert calls == [('https://media/one/audio', None,
+                      {'User-Agent': innertube.PLAYER_CLIENTS[0]['ua'], 'Range': 'bytes=1000-1000'},
+                      'HEAD', 5)]
+
+
+def test_media_probe_uses_the_proxy_when_video_is_relayed(api, monkeypatch):
+    calls = []
+
     def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
         calls.append((url, data, headers, method, timeout, priority))
-        return 206, b'x'
+        return 206, b''
 
+    monkeypatch.setattr(innertube.relay, 'enabled', lambda: True)
     monkeypatch.setattr(http, 'request', request)
+    monkeypatch.setattr(http, 'request_direct', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('direct')))
     assert api._media_playable(ranged_playable('https://media/one'), innertube.PLAYER_CLIENTS[0])
     assert calls == [('https://media/one/audio', None,
                       {'User-Agent': innertube.PLAYER_CLIENTS[0]['ua'], 'Range': 'bytes=1000-1000'},
@@ -140,8 +158,15 @@ def test_media_probe_asks_for_one_midstream_byte_with_the_clients_user_agent(api
 
 
 def test_media_probe_rejects_an_answer_that_ignored_the_range(api, monkeypatch):
-    monkeypatch.setattr(http, 'request', lambda *args, **kwargs: (200, b''))
+    monkeypatch.setattr(innertube.relay, 'enabled', lambda: False)
+    monkeypatch.setattr(http, 'request_direct', lambda *args, **kwargs: (200, b''))
     assert not api._media_playable(ranged_playable('https://media/one'), innertube.PLAYER_CLIENTS[0])
+
+
+def probe_requests(monkeypatch, request):
+    """Use the same stand-in for a media probe whichever playback route it takes."""
+    monkeypatch.setattr(http, 'request', request)
+    monkeypatch.setattr(http, 'request_direct', request)
 
 
 def test_player_skips_a_client_whose_media_refuses_midstream_ranges(api, monkeypatch):
@@ -152,9 +177,9 @@ def test_player_skips_a_client_whose_media_refuses_midstream_ranges(api, monkeyp
         probes.append(url)
         if '/one/' in url:
             raise http.HTTPError(403)
-        return 206, b'x'
+        return 206, b''
 
-    monkeypatch.setattr(http, 'request', request)
+    probe_requests(monkeypatch, request)
     resp, client = api.player('abcdefghijk')
     assert client is innertube.PLAYER_CLIENTS[1]
     assert resp['streamingData']['adaptiveFormats'][1]['url'] == 'https://media/two/audio'
@@ -167,7 +192,7 @@ def test_player_keeps_the_first_client_when_every_media_probe_fails(api, monkeyp
     def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
         raise http.HTTPError(403)
 
-    monkeypatch.setattr(http, 'request', request)
+    probe_requests(monkeypatch, request)
     resp, client = api.player('abcdefghijk')
     assert resp['streamingData']['adaptiveFormats'][1]['url'] == 'https://media/one/audio'
     assert client is innertube.PLAYER_CLIENTS[0]

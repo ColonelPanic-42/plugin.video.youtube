@@ -11,7 +11,7 @@ import random
 import string
 import time
 
-from . import auth, http, kodi, sts
+from . import auth, http, kodi, relay, sts
 from .parser import text, walk_dicts
 
 API = 'https://www.youtube.com/youtubei/v1/'
@@ -481,15 +481,19 @@ class InnerTube:
         playback has started, so probe before settling on a client; one byte at the audio's midpoint is
         enough, and stands for the ranges YouTube refuses after the opening buffer. HEAD carries the
         signed address's checks without downloading the track if the range is ignored, and only 206
-        proves the byte range itself was accepted."""
+        proves the byte range itself was accepted. The probe takes the player's route: direct unless
+        video is sent through the proxy."""
         target = media_probe_target(resp.get('streamingData', {}).get('adaptiveFormats', []))
         if target is None:
             return True
         fmt, offset = target
         headers = {'User-Agent': client['ua'], 'Range': 'bytes=%d-%d' % (offset, offset)}
         try:
-            status, _ = http.request(fmt['url'], headers=headers, method='HEAD', timeout=5,
-                                     priority=self.priority)
+            if relay.enabled():
+                status, _ = http.request(fmt['url'], headers=headers, method='HEAD', timeout=5,
+                                         priority=self.priority)
+            else:
+                status, _ = http.request_direct(fmt['url'], headers=headers, method='HEAD', timeout=5)
         except http.HTTPError as exc:
             kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), exc.status))
             return False
