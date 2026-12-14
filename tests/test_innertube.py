@@ -118,6 +118,68 @@ def test_after_a_bot_check_the_other_clients_use_the_apps_host(api, monkeypatch)
     assert hosts[1:] == ['https://youtubei.googleapis.com'] * 2
 
 
+def ranged_playable(url):
+    return {'playabilityStatus': {'status': 'OK'},
+            'streamingData': {'adaptiveFormats': [
+                {'itag': 137, 'mimeType': 'video/mp4', 'url': url + '/video', 'contentLength': '4000'},
+                {'itag': 140, 'mimeType': 'audio/mp4', 'url': url + '/audio', 'contentLength': '2000'}]}}
+
+
+def test_media_probe_asks_for_one_midstream_byte_with_the_clients_user_agent(api, monkeypatch):
+    calls = []
+
+    def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
+        calls.append((url, data, headers, method, timeout, priority))
+        return 206, b'x'
+
+    monkeypatch.setattr(http, 'request', request)
+    assert api._media_playable(ranged_playable('https://media/one'), innertube.PLAYER_CLIENTS[0])
+    assert calls == [('https://media/one/audio', None,
+                      {'User-Agent': innertube.PLAYER_CLIENTS[0]['ua'], 'Range': 'bytes=1000-1000'},
+                      None, 5, http.FOREGROUND)]
+
+
+def test_player_skips_a_client_whose_media_refuses_midstream_ranges(api, monkeypatch):
+    player_hosts(monkeypatch, ranged_playable('https://media/one'), ranged_playable('https://media/two'))
+    probes = []
+
+    def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
+        probes.append(url)
+        if '/one/' in url:
+            raise http.HTTPError(403)
+        return 206, b'x'
+
+    monkeypatch.setattr(http, 'request', request)
+    resp, client = api.player('abcdefghijk')
+    assert client is innertube.PLAYER_CLIENTS[1]
+    assert resp['streamingData']['adaptiveFormats'][1]['url'] == 'https://media/two/audio'
+    assert probes == ['https://media/one/audio', 'https://media/two/audio']
+
+
+def test_player_keeps_the_first_client_when_every_media_probe_fails(api, monkeypatch):
+    player_hosts(monkeypatch, *[ranged_playable('https://media/one')] * len(innertube.PLAYER_CLIENTS))
+
+    def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
+        raise http.HTTPError(403)
+
+    monkeypatch.setattr(http, 'request', request)
+    resp, client = api.player('abcdefghijk')
+    assert resp['streamingData']['adaptiveFormats'][1]['url'] == 'https://media/one/audio'
+    assert client is innertube.PLAYER_CLIENTS[0]
+
+
+def test_media_probe_target_chooses_the_smallest_audio_and_handles_missing_lengths():
+    assert innertube.media_probe_target(ranged_playable('https://media/one')['streamingData']['adaptiveFormats']) == (
+        {'itag': 140, 'mimeType': 'audio/mp4', 'url': 'https://media/one/audio', 'contentLength': '2000'}, 1000)
+    assert innertube.media_probe_target([
+        {'itag': 137, 'mimeType': 'video/mp4', 'url': 'https://media/video', 'contentLength': '4000'},
+        {'itag': 140, 'mimeType': 'audio/mp4', 'url': 'https://media/audio'}]) == (
+        {'itag': 137, 'mimeType': 'video/mp4', 'url': 'https://media/video', 'contentLength': '4000'}, 2000)
+    assert innertube.media_probe_target([{'url': 'https://media/live'},
+                                         {'url': 'https://media/bad', 'contentLength': 'bad'},
+                                         {'contentLength': '2000'}]) is None
+
+
 def test_bot_check_everywhere_is_reported_as_one(api, monkeypatch):
     hosts = player_hosts(monkeypatch, *[BOT_CHECK] * (len(innertube.PLAYER_CLIENTS) + 1))
     with pytest.raises(innertube.InnerTubeError) as err:
