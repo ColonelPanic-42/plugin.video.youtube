@@ -40,6 +40,9 @@ MORE_AT = 6  # load more of a row once the focus is this close to its end
 PLAY_WAIT = 60  # seconds to wait for a chosen video to start before giving up on following it
 PLAY_POLL = 2  # seconds between readings of the playback position
 ENDED_WAIT = 2  # seconds Kodi has, once the player stops, to say playback ended
+# Pages that list the watch history: built again once a video stops, so it goes to the front of History.
+HISTORY_PAGES = ('FEhistory', 'FElibrary', 'FEmy_youtube')
+HISTORY_WAIT = 3  # seconds YouTube has, once a video stops, to take the service's last report of it
 ENDED_STEP = 0.25
 PLOT_SCROLL = 'plot.scroll'  # set while the description may scroll (see _restart_plot_scroll)
 PLOT_SETTLE = 0.3  # seconds the description's scrolling stays off after a move
@@ -92,6 +95,7 @@ class TVWindow(xbmcgui.WindowXML):
         super().__init__(*args, **kwargs)
         self.now_playing = False  # one of the add-on's videos plays: the rail starts with an entry for it
         self.rail_ids = []  # the entries the rail shows, in order
+        self._rail_filled = False  # this window filled its rail (see _skin_reloaded)
         self.watcher = PlayerWatcher(self._show_now_playing)
         self.pages = pages.Pages()
         self.descriptions = descriptions.Descriptions()
@@ -130,6 +134,24 @@ class TVWindow(xbmcgui.WindowXML):
                 row.pos = self.getControl(ROWS[0]).getSelectedPosition()
             except RuntimeError:
                 pass
+        self._hand_over()
+
+    def _skin_reloaded(self):
+        """Whether Kodi reloaded the skin (ReloadSkin, or a skin update) while the window was open. Kodi then builds
+        the window's controls anew, but getControl goes on handing back the Python objects of the old ones, and
+        using those crashes Kodi or reads stale values (#1689). Seen from the lists: this window filled its rail, yet
+        Kodi reports it empty. Back from playback or a dialog, it still holds its entries. A window opened again
+        (laid out again, or after a reload) hasn't filled its own yet, so it doesn't count."""
+        return self._rail_filled and xbmc.getInfoLabel('Container(%d).NumItems' % RAIL) in ('', '0')
+
+    def _reopen_after_skin_reload(self):
+        """Close, for open_window to open a new window (with live controls) on the same screen, touching none of
+        this one's controls."""
+        kodi.log('TV interface: the skin was reloaded, opening the window again')
+        self._hand_over()
+
+    def _hand_over(self):
+        """Close with what a new window takes over (see HANDED_OVER), for open_window to open it on the same screen."""
         if self.stack:
             self.stack[-1].top = self.top
         if self._plot_timer:
@@ -150,6 +172,9 @@ class TVWindow(xbmcgui.WindowXML):
             raise
 
     def _init(self):
+        if self._skin_reloaded():
+            self._reopen_after_skin_reload()
+            return
         if self._columns_changed():  # changed while the window was open behind
             self._lay_out_again()
             return
@@ -171,6 +196,9 @@ class TVWindow(xbmcgui.WindowXML):
             self._guarded(self._open_entry, first)
 
     def onAction(self, action):  # noqa: N802
+        if self._skin_reloaded():  # before onInit has seen it: touch no control
+            self._reopen_after_skin_reload()
+            return
         action_id = action.getId()
         focus = self.getFocusId()
         if focus == ROWS[0] and action_id in (ACTION_LEFT, ACTION_RIGHT, ACTION_UP, ACTION_DOWN):
@@ -212,6 +240,9 @@ class TVWindow(xbmcgui.WindowXML):
         self._plot_timer.start()
 
     def onClick(self, control_id):  # noqa: N802
+        if self._skin_reloaded():  # before onInit has seen it: touch no control
+            self._reopen_after_skin_reload()
+            return
         if control_id == RAIL:
             position = self.getControl(RAIL).getSelectedPosition()
             entries = self._rail_entries()
@@ -250,6 +281,7 @@ class TVWindow(xbmcgui.WindowXML):
                 current = index
             rail.addItem(li)
         self.rail_ids = [entry['id'] for entry in entries]
+        self._rail_filled = bool(entries)  # by this window: one opened again takes rail_ids over, not its rail
         if keep in self.rail_ids:
             current = self.rail_ids.index(keep)
         rail.selectItem(current)  # the rail opens on the page being shown
@@ -667,16 +699,16 @@ class TVWindow(xbmcgui.WindowXML):
             playback.request_mode(video_id, router.other_mode())
         in_watch_later = watchlater.tile_listed(item, self._screen_id())
         playback.request_fullscreen(video_id)
-        xbmc.executebuiltin('PlayMedia(%s)' % router.url_for('play', v=video_id, t=start or None,
+        xbmc.executebuiltin('PlayMedia(%s,noresume)' % router.url_for('play', v=video_id, t=start or None,
                                                               choose=1 if choose else None,
                                                               from_start=1 if from_start else None,
                                                               wl=1 if in_watch_later else None))
         if item['live'] or item.get('upcoming'):
             return  # a stream keeps no progress: its position is only where the live edge was
-        threading.Thread(target=self._follow_playback, args=(video_id, item['title']),
+        threading.Thread(target=self._follow_playback, args=(video_id, item['title'], item['duration']),
                          name='youtube-tv-progress').start()
 
-    def _follow_playback(self, video_id, title):
+    def _follow_playback(self, video_id, title, duration=0):
         """Note how far into the video playback gets, then show it on its tiles. Kodi doesn't say where a
         video was stopped, so the position is read every couple of seconds while it plays."""
         player = xbmc.Player()
@@ -706,11 +738,31 @@ class TVWindow(xbmcgui.WindowXML):
                 break
             if monitor.waitForAbort(PLAY_POLL):
                 return
-        percent = model.watched_percent(position, total)
+        percent = model.watched_percent(position, total, duration)
         if percent:
             self._mark_watched(video_id, percent)
         if related.wanted() and self._ended_since(ends, monitor) and related.nothing_follows(monitor, player):
             self._show_related_after(video_id, title)
+        self._reload_history(monitor)
+
+    def _lists_history(self):
+        """Whether the shown page lists the watch history that playback from here adds to: signed in, with
+        Watch history on (the service tells YouTube what was watched)."""
+        screen = self.screen
+        return bool(screen and (getattr(screen, 'desc', None) or {}).get('id') in HISTORY_PAGES and
+                    auth.active_account()[0] and kodi.setting_bool('report_history'))
+
+    def _reload_history(self, monitor):
+        """After playback, fetch the Library or History page again once YouTube has the watch, so the video
+        moves to the front of History; the cached page would keep the old order for its PAGE_TTL. Nothing
+        happens when another page shows by then, or playback started again."""
+        if not self._lists_history():
+            return
+        shown = self.screen
+        if monitor.waitForAbort(HISTORY_WAIT) or self.screen is not shown or xbmc.Player().isPlaying():
+            return
+        kodi.Cache.prune(0)  # the cached pages hold the old order
+        self._guarded(self._rebuild_screen)
 
     def _ended_since(self, ends, monitor):
         """Whether Kodi said playback ended (played to the end, not stopped) since the watcher counted `ends`.

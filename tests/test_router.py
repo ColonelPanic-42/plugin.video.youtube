@@ -1011,6 +1011,14 @@ def test_play_live_uses_hls_from_the_live_edge(monkeypatch):
     assert ok and li.path.endswith('x.m3u8') and li.mime == 'application/vnd.apple.mpegurl'
     assert li.properties['inputstream.adaptive.manifest_type'] == 'hls'
     assert 'inputstream.adaptive.play_timeshift_buffer' not in li.properties
+    assert li.properties['inputstream.adaptive.stream_selection_type'] == 'fixed-res'
+
+
+def test_play_leaves_the_choice_of_a_videos_quality_to_isa(monkeypatch):
+    from test_mpd import FORMATS
+    resp = {'streamingData': {'adaptiveFormats': FORMATS}, 'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
+    ok, li = play(PlayerApi(resp), monkeypatch)
+    assert ok and 'inputstream.adaptive.stream_selection_type' not in li.properties
 
 
 def test_play_live_from_the_start_when_asked(monkeypatch):
@@ -1018,6 +1026,53 @@ def test_play_live_from_the_start_when_asked(monkeypatch):
             'videoDetails': {'videoId': 'abcdefghijk', 'isLive': True}}
     ok, li = play(PlayerApi(resp), monkeypatch, query='&from_start=1')
     assert ok and li.properties['inputstream.adaptive.play_timeshift_buffer'] == 'true'
+
+
+DEMUXED = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x.1/demuxed/1/maudio/1/file/index.m3u8'
+MUXED = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x.1/maudio/1/file/index.m3u8'
+
+
+class LiveApi(PlayerApi):
+    """An Apple client's live stream with its sound apart, and what the Android client answers."""
+
+    def __init__(self, android):
+        super().__init__({'streamingData': {'hlsManifestUrl': DEMUXED},
+                          'videoDetails': {'videoId': 'abcdefghijk', 'isLive': True}})
+        self.android = android
+        self.asked = []
+
+    def player(self, video_id):
+        return self.resp, {'key': 'visionos', 'ua': 'Apple UA/1.0'}
+
+    def player_as(self, video_id, client_key):
+        self.asked.append(client_key)
+        return self.android, {'key': client_key, 'ua': 'Android UA/1.0'}
+
+
+def test_play_live_with_its_sound_apart_plays_the_android_stream(monkeypatch):
+    """Kodi 21's inputstream.adaptive plays the video of a demuxed live HLS (packed audio renditions) but not
+    its sound; the Android client's variants carry the sound in their own segments."""
+    api = LiveApi({'streamingData': {'hlsManifestUrl': MUXED},
+                   'videoDetails': {'videoId': 'abcdefghijk', 'isLive': True}})
+    ok, li = play(api, monkeypatch)
+    assert api.asked == ['android']
+    assert ok and li.path == MUXED
+    assert li.properties['inputstream.adaptive.stream_headers'] == 'User-Agent=Android%20UA/1.0'
+
+
+def test_play_live_keeps_its_stream_when_android_has_no_better(monkeypatch):
+    for android in (None, {'streamingData': {'hlsManifestUrl': DEMUXED},
+                           'videoDetails': {'videoId': 'abcdefghijk', 'isLive': True}}):
+        xbmcplugin.RESOLVED.clear()
+        ok, li = play(LiveApi(android), monkeypatch)
+        assert ok and li.path == DEMUXED
+
+
+def test_play_live_without_its_sound_apart_asks_no_other_client(monkeypatch):
+    api = LiveApi(None)
+    api.resp['streamingData']['hlsManifestUrl'] = MUXED
+    ok, li = play(api, monkeypatch)
+    assert api.asked == [] and ok and li.path == MUXED
 
 
 def test_play_without_streams_fails_with_youtubes_reason(monkeypatch):
@@ -1639,14 +1694,14 @@ def test_library_starts_with_your_videos_when_signed_in(monkeypatch):
     assert not [u for u, _, _ in xbmcplugin.ITEMS if 'FEmy_videos' in u]
 
 
-def your_videos_pages(monkeypatch, uploads):
+def your_videos_pages(monkeypatch, uploads, named=True):
     """Pages by id for Your videos: My videos empty, the Playlists page naming the account's channel through Watch
-    later, and that channel's page with a Videos row of `uploads` (none: no such row)."""
+    later (unless not `named`), and that channel's page with a Videos row of `uploads` (none: no such row)."""
     def shelf(items, endpoint=None, continuation=None):
         return {'title': '', 'items': items, 'continuation': continuation, 'shorts': False, 'endpoint': endpoint}
 
     watch_later = parser._item_base('playlist', 'Watch later', '', {'type': 'browse', 'browse_id': 'VLWL'})
-    watch_later.update(id='WL', channel_id='UCme')
+    watch_later.update(id='WL', channel_id='UCme' if named else '')
     channel_rows = [shelf([video('foryouxxxxx')])]
     if uploads:
         channel_rows.append(shelf([video(v) for v in uploads], {'type': 'browse', 'browse_id': 'UCme',
@@ -1676,6 +1731,34 @@ def test_your_videos_keeps_youtubes_message_when_the_channel_has_no_uploads(monk
     del xbmcgui.NOTIFICATIONS[:]
     run('browse', '?id=FEmy_videos').dispatch()
     assert not [u for u, _, _ in xbmcplugin.ITEMS if '/play/' in u]
+    assert 'Empty' in str(xbmcgui.NOTIFICATIONS)
+
+
+def brand_account(monkeypatch, handle, channel_id):
+    """The account switcher's handle for the identity signed in, and the channel resolve_url gives for it."""
+    asked = []
+    monkeypatch.setattr(router.InnerTube, 'own_channel_handle', lambda self: handle)
+    monkeypatch.setattr(router.InnerTube, 'resolve_channel', lambda self, h: asked.append(h) or channel_id)
+    return asked
+
+
+def test_with_a_brand_account_your_videos_finds_the_channel_by_its_handle(monkeypatch):
+    """#1666: with a Brand Account, the Playlists page may name no channel; the account switcher names the
+    identity's handle, which resolves to its channel."""
+    your_videos_pages(monkeypatch, ['upload1xxxx'], named=False)
+    asked = brand_account(monkeypatch, '@mine', 'UCme')
+    run('browse', '?id=FEmy_videos').dispatch()
+    assert asked == ['@mine']
+    assert [u.split('v=')[1] for u, _, _ in xbmcplugin.ITEMS if '/play/' in u] == ['upload1xxxx']
+
+
+def test_without_a_handle_your_videos_keeps_youtubes_message(monkeypatch):
+    import xbmcgui
+    your_videos_pages(monkeypatch, ['upload1xxxx'], named=False)
+    asked = brand_account(monkeypatch, None, 'UCme')
+    del xbmcgui.NOTIFICATIONS[:]
+    run('browse', '?id=FEmy_videos').dispatch()
+    assert asked == [] and not [u for u, _, _ in xbmcplugin.ITEMS if '/play/' in u]
     assert 'Empty' in str(xbmcgui.NOTIFICATIONS)
 
 

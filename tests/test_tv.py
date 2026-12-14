@@ -1,9 +1,20 @@
+import os
+import re
+
 import pytest
 import xbmcaddon
 import xbmcgui
 
 from resources.lib.youtube import parser
 from resources.lib.youtube.tv import items, model, skin
+
+
+@pytest.fixture(autouse=True)
+def rail_shown(monkeypatch):
+    """Kodi reports the rail holding its entries, as it does unless the skin was reloaded (see
+    TVWindow._skin_reloaded)."""
+    import xbmc
+    monkeypatch.setitem(xbmc.INFO_LABELS, 'Container(100).NumItems', '3')
 
 
 def video(video_id, short=False, watched=0):
@@ -164,6 +175,30 @@ def test_render_fills_template():
     assert xml == '<window><controls><texture>C:/addon/media/white.png</texture><font>font30</font></controls></window>'
 
 
+def test_render_takes_the_skins_youtube_colours_else_the_templates():
+    template = '<c>@color:accent:FF3D8BFF@</c><c>@color:text:FFFFFFFF@</c>'
+    assert skin.render(template, {}, '', '') == '<c>FF3D8BFF</c><c>FFFFFFFF</c>'
+    assert skin.render(template, {}, '', '', colors={'youtube_accent': 'YouTube_Accent'}) == \
+        '<c>YouTube_Accent</c><c>FFFFFFFF</c>'  # the skin's name as it wrote it: Kodi looks it up
+
+
+def test_skin_colours_are_read_from_its_defaults(tmp_path, monkeypatch):
+    (tmp_path / 'colors').mkdir()
+    (tmp_path / 'colors' / 'defaults.xml').write_text(
+        '<colors><color name="YouTube_Accent">FFE5A00D</color><color name="white">FFFFFFFF</color></colors>')
+    monkeypatch.setattr(skin.xbmcvfs, 'translatePath', lambda path: str(tmp_path))
+    assert skin.skin_colors() == {'youtube_accent': 'YouTube_Accent', 'white': 'white'}
+    (tmp_path / 'colors' / 'defaults.xml').unlink()
+    assert skin.skin_colors() == {}
+
+
+def test_without_skin_colours_the_bundled_windows_keep_their_palette():
+    for name in ('youtube-tv.xml', 'youtube-overlay.xml'):
+        with open(os.path.join(os.path.dirname(skin.TEMPLATE), name), encoding='utf-8') as handle:
+            xml = skin.render(handle.read(), {}, '/media', '/icon.png')
+        assert '@' not in re.sub(r'<!--.*?-->', '', xml, flags=re.S)  # every placeholder filled
+
+
 def test_video_tile_badges_and_meta(english):
     xbmcaddon.STRINGS.clear()
     english(30303, 30304, 30305)
@@ -182,6 +217,9 @@ def test_watched_percent():
     assert model.watched_percent(150, 600) == 25
     assert model.watched_percent(2, 600) == 1  # just started still shows a sliver
     assert model.watched_percent(595, 600) == 100  # stopped in the closing seconds
+    assert model.watched_percent(150, 600, duration=610) == 25  # Kodi and YouTube round the length differently
+    # An ended live stream still served as live HLS: Kodi's time is in a 2-hour window of a 3.5-hour video.
+    assert model.watched_percent(7140, 7200, duration=12300) == 0
 
 
 def test_find_video_on_every_row():
@@ -383,9 +421,28 @@ def test_window_plays_videos_on_watch_later_flagged_for_removal(monkeypatch):
     win.stack = [model.Screen({'ep': 'browse', 'id': 'FEsubscriptions'}, 'Subscriptions', lambda desc: page([]))]
     win._play(video('bbbbbbbbbbb'))
     win._play(dict(video('ccccccccccc'), playlist_entry={'playlist_id': 'WL', 'set_video_id': 'ABC'}))
-    assert builtins == ['PlayMedia(%s)' % router.url_for('play', v='aaaaaaaaaaa', wl=1),
-                        'PlayMedia(%s)' % router.url_for('play', v='bbbbbbbbbbb'),
-                        'PlayMedia(%s)' % router.url_for('play', v='ccccccccccc', wl=1)]
+    assert builtins == ['PlayMedia(%s,noresume)' % router.url_for('play', v='aaaaaaaaaaa', wl=1),
+                        'PlayMedia(%s,noresume)' % router.url_for('play', v='bbbbbbbbbbb'),
+                        'PlayMedia(%s,noresume)' % router.url_for('play', v='ccccccccccc', wl=1)]
+
+
+def test_window_asks_once_where_to_start_a_part_watched_video(monkeypatch):
+    """The window asks Resume or Play from beginning itself; PlayMedia would ask again (Kodi keeps a resume point
+    for every plugin URL it plays, the start time included), so it's told not to."""
+    import xbmc
+    import xbmcgui
+
+    from resources.lib.youtube import router
+    from resources.lib.youtube.tv import window
+
+    builtins, menus = [], []
+    monkeypatch.setattr(xbmc, 'executebuiltin', lambda command, wait=False: builtins.append(command))
+    monkeypatch.setattr(xbmcgui.Dialog, 'contextmenu', lambda self, items: menus.append(items) or 0, raising=False)
+    win = window.TVWindow()
+    win.stack = [model.Screen({'ep': 'browse', 'id': 'FEsubscriptions'}, 'Subscriptions', lambda desc: page([]))]
+    win._play(video('aaaaaaaaaaa', watched=40))
+    assert len(menus) == 1
+    assert builtins == ['PlayMedia(%s,noresume)' % router.url_for('play', v='aaaaaaaaaaa', t=40)]
 
 
 def test_window_plays_a_live_stream_from_the_start_when_asked(monkeypatch):
@@ -401,8 +458,8 @@ def test_window_plays_a_live_stream_from_the_start_when_asked(monkeypatch):
     live = dict(video('aaaaaaaaaaa'), live=True)
     win._play(live)
     win._play(live, from_start=True)
-    assert builtins == ['PlayMedia(%s)' % router.url_for('play', v='aaaaaaaaaaa'),
-                        'PlayMedia(%s)' % router.url_for('play', v='aaaaaaaaaaa', from_start=1)]
+    assert builtins == ['PlayMedia(%s,noresume)' % router.url_for('play', v='aaaaaaaaaaa'),
+                        'PlayMedia(%s,noresume)' % router.url_for('play', v='aaaaaaaaaaa', from_start=1)]
 
 
 def test_window_lists_favourites_by_kind_and_keeps_and_removes_them(monkeypatch):
@@ -839,3 +896,122 @@ def test_a_window_laid_out_again_gives_focus_back(monkeypatch, had_focus, gets_f
     monkeypatch.setattr(win, 'setFocusId', focused.append, raising=False)
     win.onInit()
     assert focused == [gets_focus] and win._focus is None
+
+
+class Waits:
+    """A monitor whose waits pass without Kodi shutting down; `during` runs while one waits."""
+
+    def __init__(self, during=None):
+        self.during = during
+
+    def waitForAbort(self, timeout=0):  # noqa: N802 (Kodi API)
+        if self.during:
+            self.during()
+        return False
+
+
+@pytest.fixture
+def history_window(monkeypatch):
+    """A TV window showing a page by its browse id, signed in with Watch history on; returns (make, reloads)."""
+    import xbmc
+
+    from resources.lib.youtube import auth, kodi
+    from resources.lib.youtube.tv import window
+
+    monkeypatch.setattr(auth, 'active_account', lambda: ('account', {'name': 'Me'}))
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'report_history', True)
+    monkeypatch.setattr(xbmc.Player, 'PLAYING', '')
+    reloads = []
+    monkeypatch.setattr(kodi.Cache, 'prune', staticmethod(lambda max_age=86400: reloads.append('pruned')))
+
+    def make(page_id):
+        win = window.TVWindow()
+        win.stack = [type('Page', (), {'desc': {'ep': 'browse', 'id': page_id}})()]
+        win._rebuild_screen = lambda: reloads.append('rebuilt')
+        return win
+    return make, reloads
+
+
+def test_history_is_fetched_again_after_a_video(history_window):
+    make, reloads = history_window
+    for page_id in ('FElibrary', 'FEhistory'):
+        make(page_id)._reload_history(Waits())
+    assert reloads == ['pruned', 'rebuilt'] * 2
+
+
+def test_other_pages_keep_their_cached_order(history_window, monkeypatch):
+    make, reloads = history_window
+    make('FEsubscriptions')._reload_history(Waits())
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'report_history', False)  # YouTube isn't told what was watched
+    make('FEhistory')._reload_history(Waits())
+    assert reloads == []
+
+
+def test_history_isnt_fetched_once_the_viewer_moved_on(history_window, monkeypatch):
+    import xbmc
+
+    make, reloads = history_window
+    win = make('FEhistory')
+    win._reload_history(Waits(lambda: win.stack.append(type('Page', (), {'desc': {'id': 'FEwhat_to_watch'}})())))
+    win = make('FEhistory')
+    win._reload_history(Waits(lambda: monkeypatch.setattr(xbmc.Player, 'PLAYING', 'plugin://next')))
+    assert reloads == []
+
+
+def _reloaded_window(monkeypatch):
+    """A window in use whose skin Kodi has reloaded: the rail was filled, yet Kodi reports it empty. Its controls
+    are stale: any use of one fails the test."""
+    import xbmc
+
+    from resources.lib.youtube.tv import window
+    win = window.TVWindow()
+    win.rail_ids = ['FEwhat_to_watch', 'FEsubscriptions']
+    win._rail_filled = True
+    win.stack = [model.Screen({'id': 'FEwhat_to_watch'}, 'Home', lambda desc: None)]
+    closed = []
+
+    def stale(control_id):
+        raise AssertionError('used control %d of a reloaded skin' % control_id)
+    monkeypatch.setattr(win, 'getControl', stale, raising=False)
+    monkeypatch.setattr(win, 'getFocusId', lambda: 200, raising=False)
+    monkeypatch.setattr(win, 'close', lambda: closed.append(True), raising=False)
+    monkeypatch.setitem(xbmc.INFO_LABELS, 'Container(100).NumItems', '0')
+    return win, closed
+
+
+def test_after_a_skin_reload_the_window_opens_again_without_touching_its_controls(monkeypatch):
+    """#1689: Kodi builds the window's controls anew on a skin reload, but getControl hands back the old ones, and
+    using them crashed Kodi (ControlList::getSelectedPosition)."""
+    win, closed = _reloaded_window(monkeypatch)
+    win.onInit()
+    assert closed == [True]
+    assert win.handover['stack'] == win.stack and win.handover['rail_ids'] == win.rail_ids
+
+
+def test_a_click_or_action_after_a_skin_reload_opens_the_window_again(monkeypatch):
+    for event in (lambda win: win.onClick(200), lambda win: win.onAction(xbmcgui.Action(7))):
+        win, closed = _reloaded_window(monkeypatch)
+        event(win)
+        assert closed == [True]
+
+
+def test_back_from_playback_the_window_is_not_opened_again(monkeypatch):
+    from resources.lib.youtube.tv import window
+    win = window.TVWindow()
+    win.rail_ids, win._rail_filled = ['FEwhat_to_watch'], True
+    assert not win._skin_reloaded()  # the fixture's Kodi reports the rail filled
+    assert not window.TVWindow()._skin_reloaded()  # never filled: opening for the first time
+
+
+def test_a_window_opened_again_doesnt_take_its_empty_lists_for_a_reload(monkeypatch):
+    """The window opened after a reload takes rail_ids over, and Kodi reports its lists empty until it fills them:
+    taking that for another reload closed and opened it again without end."""
+    import xbmc
+
+    from resources.lib.youtube.tv import window
+    old, _ = _reloaded_window(monkeypatch)
+    old.onInit()
+    new = window.TVWindow()
+    new.adopt(old.handover)
+    monkeypatch.setitem(xbmc.INFO_LABELS, 'Container(100).NumItems', '0')
+    assert not new._skin_reloaded()

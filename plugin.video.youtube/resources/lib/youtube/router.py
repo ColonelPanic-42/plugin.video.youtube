@@ -27,6 +27,7 @@ from . import (
     icons,
     kodi,
     livechat,
+    livedash,
     localfeed,
     localsubs,
     maintenance,
@@ -39,6 +40,7 @@ from . import (
     rating,
     relay,
     sabr,
+    seekpreview,
     sponsorblock,
     v7bookmarks,
     watchlater,
@@ -384,6 +386,16 @@ def _is_live(resp):
     data = resp.get('streamingData', {})
     return bool(resp.get('videoDetails', {}).get('isLive')) or bool(
         data.get('hlsManifestUrl') and not any(f.get('initRange') for f in data.get('adaptiveFormats', [])))
+
+
+# The player client whose live HLS carries the sound in each variant's own segments.
+MUXED_LIVE_CLIENT = 'android'
+
+
+def _demuxed_hls(resp):
+    """Whether a live stream's HLS keeps its sound apart: video-only variants, the sound as separate renditions
+    of packed audio (AAC with an ID3 timestamp, segment by segment). The Apple clients get it that way."""
+    return '/demuxed/1/' in (resp.get('streamingData', {}).get('hlsManifestUrl') or '')
 
 
 def _subtitle_languages(hl):
@@ -1218,6 +1230,7 @@ class Plugin(pages.Pages):
         row = pages.videos_row(pages.visible_shelves(parser.parse_page(self.fetch(desc))), channel_id) \
             if channel_id else None
         if not row:
+            kodi.log('Your videos: %s' % ('no videos on the own channel page' if channel_id else 'no own channel'))
             return self.render(your_videos, browse_id=icons.YOUR_VIDEOS)
         items, token = self._more_pages('browse', row['items'], row['continuation'])
         self._render_items(items, browse_id=channel_id)
@@ -1227,9 +1240,20 @@ class Plugin(pages.Pages):
         return None
 
     def _own_channel_id(self):
-        """The signed-in account's channel, as its Playlists page gives it (see own_channel), or None."""
+        """The signed-in account's channel, or None: as its Playlists page gives it (see own_channel), else from
+        the handle of the identity signed in (see _own_channel_by_handle)."""
         page = parser.parse_page(self.fetch({'ep': 'browse', 'id': PLAYLISTS_PAGE}))
-        return own_channel([item for shelf in page['shelves'] for item in shelf['items']])
+        channel_id = own_channel([item for shelf in page['shelves'] for item in shelf['items']])
+        return channel_id or self._own_channel_by_handle()
+
+    def _own_channel_by_handle(self):
+        """The signed-in identity's channel from its handle, when the Playlists page names none: with a Brand
+        Account, Watch later and Liked videos may not carry the brand's channel (#1666)."""
+        handle = self.api.own_channel_handle()
+        channel_id = self.api.resolve_channel(handle) if handle else None
+        kodi.log('Your videos: the Playlists page names no own channel; by handle: %s'
+                 % ('found' if channel_id else 'resolved none' if handle else 'no handle'))
+        return channel_id
 
     def _mix_items(self, playlist_id, token=None):
         """A Mix (RD...) is generated per viewer and has no playlist page: browse VLRD... is rejected.
@@ -1795,6 +1819,8 @@ class Plugin(pages.Pages):
                 return self._fail_resolve(_player_error_message(exc))
             client = TV
         live = _is_live(resp)
+        if live and client is not TV:
+            resp, client = self._muxed_live(video_id, resp, client)
         li = self._sabr_item(video_id, resp, client, player_url) if self._wants_sabr(live) else None
         if li is None and player_url is None:
             li = self._adaptive_item(video_id, resp, client, live)
@@ -1814,7 +1840,7 @@ class Plugin(pages.Pages):
         watch_later = watchlater.how(bool(self.params.get('wl')))
         if self.api.signed_in() and (report or rating.enabled() or watch_later):
             history.publish(video_id, path, report=report, watch_later=watch_later)
-        overlay.expect(video_id, path, live)
+        overlay.expect(video_id, path, live, None if live else seekpreview.board(resp))
         xbmcplugin.setResolvedUrl(self.handle, True, li)
 
     def overlay(self):
@@ -1883,19 +1909,28 @@ class Plugin(pages.Pages):
     def _adaptive_item(self, video_id, resp, client, live):
         """The ListItem inputstream.adaptive plays: the sound only, a chosen quality or every quality. False when
         the viewer cancels the choice of quality, None with nothing to play."""
+        ua = client['ua']
         if self._wants_audio_only(live):
-            path, mime = self._audio_source(video_id, resp, client['ua'], live)
+            path, mime = self._audio_source(video_id, resp, ua, live)
         elif self.params.get('choose'):
-            path, mime = self._chosen_source(video_id, resp, client['ua'], live)
+            path, mime = self._chosen_source(video_id, resp, ua, live)
             if path is False:
                 return False
         else:
-            path, mime = self._stream_source(video_id, resp, client['ua'], live)
+            path, live_ua = self._live_dash(video_id, resp, client) if live else (None, None)
+            if path:
+                mime, ua = DASH_MIME, live_ua
+            else:
+                path, mime = self._stream_source(video_id, resp, ua, live)
         if not path:
             return None
-        li = _stream_item(path, mime, client['ua'], from_start=live and bool(self.params.get('from_start')))
+        li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')))
         if not self.params.get('choose'):
             _cap_resolution(li)
+            if live:
+                # ISA's adaptive start picks a live stream's quality by a guess at the bandwidth and, on Kodi 21,
+                # stays there: 480p30 of a 1080p60 stream. Fixed resolution plays the best within the cap.
+                li.setProperty(ISA + '.stream_selection_type', 'fixed-res')
         return li
 
     def _wants_sabr(self, live):
@@ -1973,6 +2008,49 @@ class Plugin(pages.Pages):
     def _fail_resolve(self, message):
         self._notify(message, error=True)
         xbmcplugin.setResolvedUrl(self.handle, False, xbmcgui.ListItem(offscreen=True))
+
+    def _muxed_live(self, video_id, resp, client):
+        """A live stream from the Android client when the one in hand keeps its sound apart (see _demuxed_hls):
+        inputstream.adaptive on Kodi 21 can't line packed audio up with the video, so the stream plays without
+        sound. The Android client's variants carry their sound in the same MPEG-TS segments. What's in hand
+        when that client has no such stream."""
+        if not _demuxed_hls(resp) or client.get('key') == MUXED_LIVE_CLIENT:
+            return resp, client
+        try:
+            other, other_client = self.api.player_as(video_id, MUXED_LIVE_CLIENT)
+        except (InnerTubeError, http.HTTPError) as exc:
+            kodi.log('live %s: no %s stream (%s)' % (video_id, MUXED_LIVE_CLIENT, exc))
+            return resp, client
+        if other and _is_live(other) and other.get('streamingData', {}).get('hlsManifestUrl') \
+                and not _demuxed_hls(other):
+            kodi.log('live %s: playing the %s stream, its sound in the video segments' % (video_id, MUXED_LIVE_CLIENT))
+            return other, other_client
+        return resp, client
+
+    def _live_dash(self, video_id, resp, client):
+        """(path, user agent) of a live stream's DASH manifest from the service, with the last hours to rewind,
+        when the Live streams setting asks for it (see livedash); (None, None) to play its HLS instead. It's built
+        from the Android client's formats, asked for when the response in hand is another client's."""
+        if not livedash.wanted():
+            return None, None
+        port = xbmcgui.Window(10000).getProperty(http.PORT_PROPERTY)
+        if not port or relay.enabled():  # the relay rewrites no SegmentTemplate address
+            kodi.log('live DASH: %s, playing HLS' % ('no service' if not port else 'through the relay'))
+            return None, None
+        if client.get('key') != livedash.CLIENT:
+            resp, client = self._live_client(video_id)
+        path = livedash.prepare(video_id, resp, client['ua'], port) if resp else None
+        return (path, client['ua']) if path else (None, None)
+
+    def _live_client(self, video_id):
+        """(player response, client) of a live stream from the client livedash builds from; (None, None) if it
+        has none."""
+        try:
+            resp, client = self.api.player_as(video_id, livedash.CLIENT)
+        except (InnerTubeError, http.HTTPError) as exc:
+            kodi.log('live DASH: no %s stream for %s (%s)' % (livedash.CLIENT, video_id, exc))
+            return None, None
+        return (resp, client) if resp and _is_live(resp) else (None, None)
 
     def _stream_source(self, video_id, resp, ua, live):
         """(path, mime) to play: the local DASH manifest, else YouTube's HLS manifest, else (None, None)."""
@@ -2294,8 +2372,12 @@ class Plugin(pages.Pages):
         xbmc.executebuiltin('Container.Refresh')
 
     def rate(self):
-        """Rate in a video's context menu."""
-        rating.from_menu(self.params['v'], self.api)
+        """Rate in a video's context menu; with status=LIKE or DISLIKE, a player's one-press button."""
+        status = self.params.get('status', '').upper()
+        if status in ('LIKE', 'DISLIKE'):
+            rating.toggle(self.params['v'], status, self.api)
+        else:
+            rating.from_menu(self.params['v'], self.api)
 
     def refresh(self):
         """Load the listing again from YouTube: pages are cached for a while, so drop the cache first."""
