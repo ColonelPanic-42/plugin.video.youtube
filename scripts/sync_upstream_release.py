@@ -26,9 +26,8 @@ FORK_REPO = 'ColonelPanic-42/plugin.video.youtube'
 UPSTREAM_REMOTE = 'upstream'
 UPSTREAM_TAG_REFS = 'refs/upstream-tags'
 ADDON_XML = 'plugin.video.youtube/addon.xml'
-# These files are owned by the fork, not upstream. Keeping them out of merges prevents upstream workflow changes from
-# entering this fork (which GITHUB_TOKEN could not push anyway) and keeps release orchestration and packaging on
-# trusted fork code.
+# These files are owned by the fork, not upstream. Resetting them after each true merge keeps upstream automation
+# changes out of the final tree while preserving trusted fork release orchestration and packaging.
 FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'scripts/package.py', 'scripts/sync_upstream_release.py')
 
 VALIDATION_COMMANDS = (
