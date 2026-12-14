@@ -82,6 +82,9 @@ jobs:
         with:
           ref: master
           fetch-depth: 0
+          # True upstream merges can carry workflow-file changes in their history, which GITHUB_TOKEN cannot push.
+          # UPSTREAM_SYNC_TOKEN is optional until upstream first changes a workflow file.
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Check out the master branch
         run: git checkout -B master origin/master
@@ -97,7 +100,7 @@ jobs:
 
       - name: Publish validated upstream releases
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
           VALIDATED_RELEASES: ${{ needs.validate.outputs.releases }}
         shell: bash
         run: python3 -I scripts/sync_upstream_release.py --publish-validated "$VALIDATED_RELEASES"
