@@ -339,6 +339,11 @@ def own_channel(items):
                  and _playlist_id_of(item) in ('WL', 'LL')), None)
 
 
+def uploads_playlist(channel_id):
+    """The browse id of a channel's Uploads playlist: UU and the channel id after its UC."""
+    return 'VLUU' + channel_id[2:]
+
+
 def is_saved_playlist(item, own):
     """Whether a listed playlist was saved from another channel, rather than made by the account: its channel
     isn't the account's. YouTube lets the TV sign-in take those out of the library, but not delete its own."""
@@ -727,9 +732,10 @@ def comment_plot(comment):
 
 
 def overlay_comment_item(comment, opens_replies=True):
-    """A comment in the player overlay: its author, likes, age and replies, and its text, with the token for its
-    replies when it has some (and `opens_replies`: not for the comment heading its own replies)."""
+    """A comment in the player overlay: its author, likes, age and replies, its author's picture and its text, with
+    the token for its replies when it has some (and `opens_replies`: not for the comment heading its own replies)."""
     li = xbmcgui.ListItem(comment['author'], ' • '.join(comment_details(comment)), offscreen=True)
+    _set_author_picture(li, comment.get('thumb'))
     li.setProperty('kind', 'comment')
     li.setProperty('author', comment['author'])
     li.setProperty('text', comment['text'])
@@ -766,12 +772,20 @@ def overlay_video_item(item):
 
 
 def overlay_chat_item(message):
-    """A live chat message in the player overlay: its author (and a Super Chat's amount) and its text."""
+    """A live chat message in the player overlay: its author (and a Super Chat's amount), its author's picture and its
+    text."""
     author = ' • '.join(part for part in (message['author'], message['amount']) if part)
     li = xbmcgui.ListItem(author, offscreen=True)
+    _set_author_picture(li, message.get('thumb'))
     li.setProperty('kind', 'chat')
     li.setProperty('text', message['text'])
     return li
+
+
+def _set_author_picture(li, thumb):
+    """The author's picture of an overlay comment or chat message, for skins to draw (ListItem.Art(thumb)); Kodi's
+    user icon when there's none."""
+    relay.set_art(li, {'thumb': thumb or '', 'icon': thumb or 'DefaultUser.png'})
 
 
 def overlay_notice_item(text):
@@ -1224,20 +1238,33 @@ class Plugin(pages.Pages):
     def _your_channels_uploads(self, your_videos):
         """Your videos when YouTube's My videos page lists none (its TV client answers "Videos you upload to YouTube
         will appear here" even for an account with uploads, #1666): the uploads on the account's own channel's page,
-        a page at a time. Those are its public ones. YouTube's message stays when that channel has none either."""
+        a page at a time, else its Uploads playlist (a Brand Account's own channel page can have no Videos row).
+        YouTube's message stays when the channel has neither."""
         channel_id = self._own_channel_id()
-        desc = {'ep': 'browse', 'id': channel_id}
-        row = pages.videos_row(pages.visible_shelves(parser.parse_page(self.fetch(desc))), channel_id) \
-            if channel_id else None
-        if not row:
-            kodi.log('Your videos: %s' % ('no videos on the own channel page' if channel_id else 'no own channel'))
+        if not channel_id:
+            kodi.log('Your videos: no own channel')
             return self.render(your_videos, browse_id=icons.YOUR_VIDEOS)
+        if self._render_videos_row(channel_id):
+            return None
+        uploads = {'ep': 'browse', 'id': uploads_playlist(channel_id)}
+        if self._lists_anything(uploads):
+            kodi.log('Your videos: no videos on the own channel page, listing its Uploads playlist')
+            return self.render(uploads, browse_id=uploads['id'])
+        kodi.log('Your videos: no videos on the own channel page or in its Uploads playlist')
+        return self.render(your_videos, browse_id=icons.YOUR_VIDEOS)
+
+    def _render_videos_row(self, channel_id):
+        """List the Videos row of a channel's page, a page at a time; False when the page has none."""
+        desc = {'ep': 'browse', 'id': channel_id}
+        row = pages.videos_row(pages.visible_shelves(parser.parse_page(self.fetch(desc))), channel_id)
+        if not row:
+            return False
         items, token = self._more_pages('browse', row['items'], row['continuation'])
         self._render_items(items, browse_id=channel_id)
         if token:
             self._add_next('browse', token, channel_id)
         self._finish_listing(items)
-        return None
+        return True
 
     def _own_channel_id(self):
         """The signed-in account's channel, or None: as its Playlists page gives it (see own_channel), else from
@@ -1821,7 +1848,9 @@ class Plugin(pages.Pages):
         live = _is_live(resp)
         if live and client is not TV:
             resp, client = self._muxed_live(video_id, resp, client)
-        li = self._sabr_item(video_id, resp, client, player_url) if self._wants_sabr(live) else None
+        # The TV player's streams play only through inputstream.sabr, whatever the SABR playback setting.
+        sabr_wanted = player_url is not None or self._wants_sabr(live)
+        li = self._sabr_item(video_id, resp, client, player_url) if sabr_wanted else None
         if li is None and player_url is None:
             li = self._adaptive_item(video_id, resp, client, live)
         if li is False:  # the viewer cancelled the choice of quality
@@ -1934,20 +1963,26 @@ class Plugin(pages.Pages):
         return li
 
     def _wants_sabr(self, live):
-        """Whether to play through inputstream.sabr (the experimental SABR playback setting, see sabr.py): for a
-        video played with its picture at every quality, while the service runs to answer its reloads."""
+        """Whether to play through inputstream.sabr what the app clients offer: with the experimental SABR
+        playback setting on (see sabr.py), where it can (see _can_play_sabr)."""
+        return kodi.setting_bool(sabr.SETTING) and self._can_play_sabr(live)
+
+    def _can_play_sabr(self, live):
+        """Whether inputstream.sabr can play this: a video played with its picture at every quality, with
+        inputstream.sabr installed and the service running to answer its reloads."""
         if live or self.params.get('choose') or self._wants_audio_only(live):
             return False
         port = xbmcgui.Window(10000).getProperty(http.PORT_PROPERTY)
-        return bool(port) and kodi.setting_bool(sabr.SETTING) and sabr.installed()
+        return bool(port) and sabr.installed()
 
     def _tv_fallback(self, video_id):
         """When the app clients refused the video: the signed-in TV player's response and its player script's
         address (see InnerTube.player_tv). The TV player takes the sign-in, so it plays what the account may watch
-        (members-only videos), but only over SABR, from an address whose n inputstream.sabr solves. So it's asked
-        only while signed in, for a video played with its picture through inputstream.sabr, from a version that
-        solves n. (None, None) otherwise, or when the TV player has no SABR address for it either."""
-        if not (self.api.signed_in() and self._wants_sabr(False) and sabr.solves_n()):
+        (members-only and age-restricted videos), but only over SABR, from an address whose n inputstream.sabr
+        solves. So it's asked only while signed in, for a video inputstream.sabr can play (whatever the SABR
+        playback setting: this plays only what would otherwise not play at all), from a version that solves n.
+        (None, None) otherwise, or when the TV player has no SABR address for it either."""
+        if not (self.api.signed_in() and self._can_play_sabr(False) and sabr.solves_n()):
             return None, None
         try:
             resp, player_url = self.api.player_tv(video_id)
