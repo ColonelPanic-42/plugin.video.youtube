@@ -18,7 +18,7 @@ import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from typing import NamedTuple, Optional
+from typing import NamedTuple
 
 UPSTREAM_REPO = 'anxdpanic/plugin.video.youtube'
 UPSTREAM_URL = 'https://github.com/anxdpanic/plugin.video.youtube.git'
@@ -26,9 +26,8 @@ FORK_REPO = 'ColonelPanic-42/plugin.video.youtube'
 UPSTREAM_REMOTE = 'upstream'
 UPSTREAM_TAG_REFS = 'refs/upstream-tags'
 ADDON_XML = 'plugin.video.youtube/addon.xml'
-# These files are owned by the fork, not upstream. Keeping them out of merges prevents upstream workflow changes from
-# entering this fork (which GITHUB_TOKEN could not push anyway) and keeps release orchestration and packaging on
-# trusted fork code.
+# These files are owned by the fork, not upstream. Resetting them after each true merge keeps upstream automation
+# changes out of the final tree while preserving trusted fork release orchestration and packaging.
 FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'scripts/package.py', 'scripts/sync_upstream_release.py')
 
 VALIDATION_COMMANDS = (
@@ -66,7 +65,6 @@ class ValidatedRelease(NamedTuple):
     tag: str
     upstream_commit: str
     tree: str
-    base_commit: Optional[str] = None
 
 
 def default_runner(args, cwd=None):
@@ -318,52 +316,37 @@ def normalize_fork_controlled_paths(run):
             run_checked(run, ('git', 'checkout', '-q', 'HEAD', '--', path))
 
 
-def merge_tree_result(output):
-    lines = output.splitlines()
-    if not lines or not lines[0].strip():
-        raise SyncError('git merge-tree did not report a result tree')
-    conflicts = []
-    for line in lines[1:]:
-        if not line:
-            break
-        conflicts.append(line)
-    return lines[0].strip(), conflicts
-
-
 def abort_merge(run):
-    # The workflow verifies that the repository is clean before applying a merge tree, so resetting discards only
-    # the failed synchronization state.
-    run(('git', 'reset', '--hard', '-q', 'HEAD'), None)
+    # The workflow verifies that the repository is clean before merging, so aborting or resetting discards only
+    # the failed synchronization state. The reset fallback covers errors that occurred before MERGE_HEAD existed.
+    result = run(('git', 'merge', '--abort'), None)
+    if result.returncode != 0:
+        run(('git', 'reset', '--hard', '-q', 'HEAD'), None)
 
 
-def prepare_merge(run, release, base_commit, commit):
-    """Three-way-merge the upstream release into the worktree without making upstream commits reachable.
+def prepare_merge(run, release, commit):
+    """Merge the upstream release into the worktree, preserving true upstream ancestry.
 
-    An explicit merge base is essential: upstream commits are squashed into fork commits, so normal merge-base
-    discovery cannot see that an earlier upstream release is already incorporated. Using the recorded upstream base
-    also means a fork-only divergence is the only thing that can conflict.
+    Fork-owned automation paths are reset to the fork version after the merge. Conflicts outside those paths abort:
+    they represent real divergence between upstream and the Nexus backport and need manual resolution.
     """
-    result = run(('git', 'merge-tree', '--write-tree', '--merge-base', base_commit, '--name-only', 'HEAD', commit),
-                 None)
+    result = run(('git', 'merge', '--no-ff', '--no-commit', commit), None)
     detail = (result.stderr or result.stdout or '').strip()
-    if result.returncode not in (0, 1):
-        raise SyncError('upstream release %s could not be merged%s; no release was published' %
-                        (release.tag, ': ' + detail if detail else ''))
-    try:
-        tree, conflicts = merge_tree_result(result.stdout)
-    except SyncError:
-        raise SyncError('upstream release %s could not be merged%s; no release was published' %
-                        (release.tag, ': ' + detail if detail else '')) from None
+    conflicts = conflicted_paths(run)
     if conflicts and not all(is_fork_controlled(path) for path in conflicts):
+        abort_merge(run)
         raise SyncError('upstream release %s did not merge cleanly; conflicts: %s' %
                         (release.tag, ', '.join(conflicts)))
     if result.returncode != 0 and not conflicts:
+        abort_merge(run)
         raise SyncError('upstream release %s could not be merged%s; no release was published' %
                         (release.tag, ': ' + detail if detail else ''))
-    # Controlled-path conflicts are resolved wholesale below: the fork owns those paths and never adopts upstream
-    # versions. Everything else must have merged cleanly.
-    run_checked(run, ('git', 'read-tree', '--reset', '-u', tree))
     normalize_fork_controlled_paths(run)
+    remaining = conflicted_paths(run)
+    if remaining:
+        abort_merge(run)
+        raise SyncError('fork-controlled paths for %s could not be restored cleanly; conflicts: %s' %
+                        (release.tag, ', '.join(remaining)))
 
 
 def validate_bootstrap(run, commit):
@@ -401,21 +384,31 @@ def commit_records_upstream_release(run, fork_commit, upstream_release_commit):
             upstream_commit_trailer(run, fork_commit) == upstream_release_commit)
 
 
-def synced_upstream_commits(run):
-    output = run_checked(run, ('git', 'log', '--first-parent',
-                               '--format=%(trailers:key=Upstream-Commit,valueonly)', 'HEAD'))
-    return {line.strip() for line in output.splitlines() if line.strip()}
-
-
 def upstream_commit_incorporated(run, commit):
-    return is_ancestor(run, commit) or commit in synced_upstream_commits(run)
+    """Whether the fork explicitly synchronized this upstream commit as a release boundary.
+
+    True ancestry alone is not sufficient: a newer upstream merge can incidentally contain an older maintenance
+    release that was never synchronized into this fork. Require a fork merge commit (outside upstream's own history)
+    whose second parent is the release commit. The trailer remains useful metadata but is not required for recovery of
+    manually created merges.
+    """
+    if not is_ancestor(run, commit):
+        return False
+    output = run_checked(run, ('git', 'log', '--format=%H %P', '--min-parents=2',
+                               'HEAD', '--not', 'refs/upstream-master'))
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[2] == commit:
+            return True
+    return False
 
 
 def validate_existing_fork_tag(run, release, upstream_release_commit):
     """Reject accidental upstream tags before reusing a same-named fork tag for recovery.
 
-    A valid automated tag is a fork-only commit on origin/master, records the intended upstream release (through the
-    squash-commit trailer or the initial true-merge bootstrap), and is not itself part of upstream master.
+    A valid automated tag is a fork-only commit on origin/master, records the intended upstream release, and belongs
+    to a release whose upstream commit is truly merged into origin/master. Historical squash commits may record the
+    release in a trailer, but they are not sufficient for new synchronization because later merges need true ancestry.
     """
     tag_commit = local_tag_commit(run, release.tag)
     if not tag_commit:
@@ -424,6 +417,8 @@ def validate_existing_fork_tag(run, release, upstream_release_commit):
         raise SyncError('fork tag %s does not record its upstream release commit' % release.tag)
     if not is_ancestor(run, tag_commit, 'origin/master'):
         raise SyncError('fork tag %s is not part of origin/master' % release.tag)
+    if not is_ancestor(run, upstream_release_commit, 'origin/master'):
+        raise SyncError('upstream release %s is not true-merged into origin/master' % release.tag)
     if is_ancestor(run, tag_commit, 'refs/upstream-master'):
         raise SyncError('fork tag %s points to unbackported upstream history' % release.tag)
     if addon_version_at(run, tag_commit) != addon_version_at(run, upstream_release_commit):
@@ -552,27 +547,12 @@ def choose_releases(run, upstream_repo, explicit_tag):
     return mainline_releases_from_baseline(run, releases, baseline), baseline
 
 
-def latest_incorporated_base_before(run, releases, target_tag):
-    """The newest incorporated upstream release published before target_tag, or None."""
-    tags = [release.tag for release in releases]
-    try:
-        before = releases[:tags.index(target_tag)]
-    except ValueError:
-        before = releases
-    for candidate in reversed(before):
-        commit = upstream_commit(run, candidate.tag)
-        if upstream_commit_incorporated(run, commit):
-            return commit
-    return None
-
-
 def tree_at(run, ref):
     return run_checked(run, ('git', 'rev-parse', '--verify', ref + '^{tree}')).strip()
 
 
-def validated_entry(run, release, upstream_release_commit, ref='HEAD', base_commit=None):
-    return ValidatedRelease(tag=release.tag, upstream_commit=upstream_release_commit, tree=tree_at(run, ref),
-                            base_commit=base_commit)
+def validated_entry(run, release, upstream_release_commit, ref='HEAD'):
+    return ValidatedRelease(tag=release.tag, upstream_commit=upstream_release_commit, tree=tree_at(run, ref))
 
 
 def write_validation_output(entries):
@@ -588,14 +568,13 @@ def write_validation_output(entries):
 def parse_validated_releases(payload):
     try:
         raw_entries = json.loads(payload)
-        entries = [ValidatedRelease(tag=item['tag'], upstream_commit=item['upstream_commit'], tree=item['tree'],
-                                    base_commit=item.get('base_commit'))
+        entries = [ValidatedRelease(tag=item['tag'], upstream_commit=item['upstream_commit'], tree=item['tree'])
                    for item in raw_entries]
     except (KeyError, TypeError, ValueError) as exc:
         raise SyncError('validated release data is invalid') from exc
     if not all(entry.tag and entry.upstream_commit and entry.tree and
-               isinstance(entry.tag, str) and isinstance(entry.upstream_commit, str) and isinstance(entry.tree, str) and
-               (entry.base_commit is None or isinstance(entry.base_commit, str)) for entry in entries):
+               isinstance(entry.tag, str) and isinstance(entry.upstream_commit, str) and
+               isinstance(entry.tree, str) for entry in entries):
         raise SyncError('validated release data contains an incomplete entry')
     return entries
 
@@ -610,7 +589,6 @@ def validate_sync(run=default_runner, upstream_repo=UPSTREAM_REPO, fork_repo=FOR
         print('upstream synchronization baseline: %s' % baseline.tag)
     print('candidate upstream releases: %s' % ', '.join(release.tag for release in targets))
     validated = []
-    base_commit = upstream_commit(run, baseline.tag) if baseline else None
     failure = None
     for release in targets:
         commit = upstream_commit(run, release.tag)
@@ -629,7 +607,6 @@ def validate_sync(run=default_runner, upstream_repo=UPSTREAM_REPO, fork_repo=FOR
                     expected_asset = expected_asset_name(run, release.tag)
                     if expected_asset in state.assets and not state.draft:
                         print('%s already has a complete fork release; skipping' % release.tag)
-                        base_commit = commit
                         continue
                 validated.append(validated_entry(run, release, commit, ref='refs/tags/%s' % release.tag))
             elif upstream_commit_incorporated(run, commit):
@@ -638,17 +615,14 @@ def validate_sync(run=default_runner, upstream_repo=UPSTREAM_REPO, fork_repo=FOR
                 validated.append(validated_entry(run, release, commit))
             else:
                 print('merging and validating upstream release %s' % release.tag)
-                if base_commit is None:
-                    raise SyncError('no incorporated upstream base is available for merging %s' % release.tag)
-                merge_release(run, release, base_commit, commit)
-                validated.append(validated_entry(run, release, commit, base_commit=base_commit))
+                merge_release(run, release, commit)
+                validated.append(validated_entry(run, release, commit))
         except Exception as exc:
             # Even an unexpected failure must not discard entries already validated: publishing those entries is
             # safer than repeatedly blocking them behind the first bad newer release.
             failure = exc
             print('validation stopped at %s; already-validated releases will still be reported' % release.tag)
             break
-        base_commit = commit
     write_validation_output(validated)
     if dry_run:
         print('dry run: no validation output was produced')
@@ -664,8 +638,8 @@ def commit_merge(run, release, upstream_release_commit):
     run_checked(run, ('git', 'commit', '--allow-empty', '-m', message))
 
 
-def merge_release(run, release, base_commit, commit):
-    prepare_merge(run, release, base_commit, commit)
+def merge_release(run, release, commit):
+    prepare_merge(run, release, commit)
     try:
         validate_release_state(run, commit)
     except Exception:
@@ -676,9 +650,7 @@ def merge_release(run, release, base_commit, commit):
 
 def merge_validated_release(run, release, entry):
     """Recreate a validated merge without executing any merged code, requiring the exact validated tree."""
-    if not entry.base_commit:
-        raise SyncError('validated metadata for %s does not record its upstream merge base' % release.tag)
-    prepare_merge(run, release, entry.base_commit, entry.upstream_commit)
+    prepare_merge(run, release, entry.upstream_commit)
     try:
         validate_static_release_state(run, entry.upstream_commit)
         actual_tree = run_checked(run, ('git', 'write-tree')).strip()
@@ -699,8 +671,7 @@ def publish_validated_sync(validated_payload, run=default_runner, upstream_repo=
         return 0
     ensure_ready(run, branch)
     ensure_upstream_tags(run, upstream_url)
-    ordered_releases = upstream_releases(run, upstream_repo)
-    releases = {release.tag: release for release in ordered_releases}
+    releases = {release.tag: release for release in upstream_releases(run, upstream_repo)}
     published = 0
     for entry in entries:
         release = releases.get(entry.tag)
@@ -724,11 +695,6 @@ def publish_validated_sync(validated_payload, run=default_runner, upstream_repo=
             tag_and_push(run, entry.tag, branch, push_branch=False)
         else:
             print('recreating validated merge for upstream release %s' % entry.tag)
-            derived_base = latest_incorporated_base_before(run, ordered_releases, entry.tag)
-            if derived_base is None:
-                raise SyncError('no incorporated upstream base is available for publishing %s' % entry.tag)
-            if entry.base_commit != derived_base:
-                raise SyncError('validated merge base for %s does not match the fork state' % entry.tag)
             merge_validated_release(run, release, entry)
             tag_and_push(run, entry.tag, branch, push_branch=True)
         if publish_release(run, fork_repo, release, dry_run=False, state=state):

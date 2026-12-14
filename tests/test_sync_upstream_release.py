@@ -14,6 +14,14 @@ sync = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sync)
 
 
+@pytest.fixture(autouse=True)
+def git_identity(monkeypatch):
+    monkeypatch.setenv('GIT_AUTHOR_NAME', 'Test')
+    monkeypatch.setenv('GIT_AUTHOR_EMAIL', 'test@example.invalid')
+    monkeypatch.setenv('GIT_COMMITTER_NAME', 'Test')
+    monkeypatch.setenv('GIT_COMMITTER_EMAIL', 'test@example.invalid')
+
+
 def completed(args, returncode=0, stdout='', stderr=''):
     return subprocess.CompletedProcess(args, returncode, stdout=stdout, stderr=stderr)
 
@@ -94,17 +102,19 @@ def test_run_checked_includes_command_and_error_detail():
 
 
 def test_merge_conflict_aborts_without_commit_or_validation(monkeypatch):
-    run = runner_for({('git', 'merge-tree', '--write-tree', '--merge-base', 'base-commit', '--name-only',
-                       'HEAD', 'upstream-commit'):
-                      completed('merge', 1, stdout='tree\ncontent.txt\n\nCONFLICT')})
+    merge = ('git', 'merge', '--no-ff', '--no-commit', 'upstream-commit')
+    run = runner_for({
+        merge: completed('merge', 1, stderr='conflict'),
+        ('git', 'diff', '--name-only', '--diff-filter=U'): completed('diff', stdout='content.txt\n'),
+    })
     monkeypatch.setattr(sync, 'validate_release_state',
                         lambda *_: pytest.fail('validation must not run after a conflict'))
 
     with pytest.raises(sync.SyncError, match='did not merge cleanly'):
-        sync.merge_release(run, release('v1'), 'base-commit', 'upstream-commit')
+        sync.merge_release(run, release('v1'), 'upstream-commit')
 
     commands = [call[0] for call in run.calls]
-    assert not any(command[:2] == ('git', 'read-tree') for command in commands)
+    assert ('git', 'merge', '--abort') in commands
     assert not any(command[:2] == ('git', 'commit') for command in commands)
 
 
@@ -118,14 +128,14 @@ def test_validation_failure_aborts_merge_before_commit(monkeypatch):
     monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: None)
 
     with pytest.raises(sync.SyncError, match='tests failed'):
-        sync.merge_release(run, release('v1'), 'base-commit', 'upstream-commit')
+        sync.merge_release(run, release('v1'), 'upstream-commit')
 
     commands = [call[0] for call in run.calls]
     assert commands == [
-        ('git', 'merge-tree', '--write-tree', '--merge-base', 'base-commit', '--name-only', 'HEAD',
-         'upstream-commit'),
-        ('git', 'read-tree', '--reset', '-u', 'tree'),
-        ('git', 'reset', '--hard', '-q', 'HEAD'),
+        ('git', 'merge', '--no-ff', '--no-commit', 'upstream-commit'),
+        ('git', 'diff', '--name-only', '--diff-filter=U'),
+        ('git', 'diff', '--name-only', '--diff-filter=U'),
+        ('git', 'merge', '--abort'),
     ]
 
 
@@ -135,7 +145,7 @@ def test_successful_merge_commits_after_validation(monkeypatch):
     monkeypatch.setattr(sync, 'validate_release_state', lambda *_: events.append('validate'))
     monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: None)
 
-    sync.merge_release(run, release('v1'), 'base-commit', 'upstream-commit')
+    sync.merge_release(run, release('v1'), 'upstream-commit')
 
     assert events == ['validate']
     assert run.calls[-1][0] == (
@@ -264,6 +274,7 @@ def test_validate_sync_bootstraps_an_already_merged_baseline(monkeypatch):
     monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [item])
     monkeypatch.setattr(sync, 'upstream_commit', lambda *_: 'upstream-commit')
     monkeypatch.setattr(sync, 'is_ancestor', lambda *_: True)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda *_: True)
     monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
     monkeypatch.setattr(sync, 'validate_bootstrap', lambda *_: events.append('validate'))
@@ -289,6 +300,7 @@ def test_validate_sync_merges_new_releases_after_skipping_complete_baseline(monk
     monkeypatch.setattr(sync, 'is_ancestor',
                         lambda _run, commit, ref='HEAD': (ref == 'HEAD' and commit == 'v1') or
                         (commit, ref) == ('v1', 'v2'))
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'v1')
     monkeypatch.setattr(sync, 'fork_release_state',
                         lambda _run, _repo, tag: fork_state({'v1.zip'}) if tag == 'v1' else None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda _run, tag: tag == 'v1')
@@ -297,9 +309,9 @@ def test_validate_sync_merges_new_releases_after_skipping_complete_baseline(monk
     monkeypatch.setattr(sync, 'expected_asset_name', lambda *_: 'v1.zip')
     monkeypatch.setattr(sync, 'merge_release', lambda *_: events.append('merge'))
 
-    def entry(_run, item, commit, ref='HEAD', base_commit=None):
-        events.append(('entry', item.tag, base_commit))
-        return sync.ValidatedRelease(item.tag, commit, 'tree', base_commit)
+    def entry(_run, item, commit, ref='HEAD'):
+        events.append(('entry', item.tag))
+        return sync.ValidatedRelease(item.tag, commit, 'tree')
 
     monkeypatch.setattr(sync, 'validated_entry', entry)
 
@@ -307,7 +319,7 @@ def test_validate_sync_merges_new_releases_after_skipping_complete_baseline(monk
     assert ('fetch-tag', 'v1') in events
     assert 'validate-tag' in events
     assert 'merge' in events
-    assert events.index('merge') < events.index(('entry', 'v2', 'v1'))
+    assert events.index('merge') < events.index(('entry', 'v2'))
 
 
 def test_build_release_asset_packages_the_exact_tag_in_a_worktree(tmp_path):
@@ -406,7 +418,7 @@ def test_existing_fork_tag_accepts_fork_only_backport_commit(monkeypatch):
                       completed('show', stdout='upstream-commit\n')})
 
     def ancestors(_run, commit, ref='HEAD'):
-        return (commit, ref) == ('tag-commit', 'origin/master')
+        return (commit, ref) in {('tag-commit', 'origin/master'), ('upstream-commit', 'origin/master')}
 
     monkeypatch.setattr(sync, 'local_tag_commit', lambda *_: 'tag-commit')
     monkeypatch.setattr(sync, 'is_ancestor', ancestors)
@@ -449,7 +461,6 @@ def test_prepare_merge_resolves_controlled_conflicts_and_removes_upstream_workfl
         '.github/workflows/upstream-only.yml')
     git('commit', '-qm', 'upstream changes')
     upstream_commit = git('rev-parse', 'HEAD').stdout.strip()
-    base_commit = git('rev-parse', 'HEAD^').stdout.strip()
     git('checkout', '-q', 'master')
     (workflow / 'upstream-only.yml').unlink()
     (scripts / 'package.py').write_text('fork package\n', encoding='utf-8')
@@ -460,7 +471,7 @@ def test_prepare_merge_resolves_controlled_conflicts_and_removes_upstream_workfl
         return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
 
     monkeypatch.chdir(repo)
-    sync.prepare_merge(run, release('v1'), base_commit, upstream_commit)
+    sync.prepare_merge(run, release('v1'), upstream_commit)
 
     assert not (workflow / 'upstream-only.yml').exists()
     assert (scripts / 'package.py').read_text(encoding='utf-8') == 'fork package\n'
@@ -481,7 +492,7 @@ def test_parse_validated_releases_round_trip_and_rejects_invalid():
 def test_publish_validated_sync_uses_exact_validated_entry(monkeypatch):
     baseline = release('v0', '2025-12-31T00:00:00Z')
     item = release('v1')
-    entry = sync.ValidatedRelease('v1', 'commit-v1', 'tree', 'commit-v0')
+    entry = sync.ValidatedRelease('v1', 'commit-v1', 'tree')
     events = []
     payload = json.dumps([entry._asdict()])
     monkeypatch.setattr(sync, 'ensure_ready', lambda *_: None)
@@ -512,7 +523,7 @@ def test_publish_validated_sync_rejects_a_moved_upstream_tag(monkeypatch):
         sync.publish_validated_sync(payload, run=lambda args, cwd=None: completed(args))
 
 
-def test_merge_tree_squash_chain_handles_sequential_upstream_edits(monkeypatch, tmp_path):
+def test_true_merge_chain_handles_sequential_upstream_edits(monkeypatch, tmp_path):
     repo = tmp_path / 'repo'
     repo.mkdir()
 
@@ -538,21 +549,23 @@ def test_merge_tree_squash_chain_handles_sequential_upstream_edits(monkeypatch, 
     git('checkout', '-q', '-b', 'upstream', beta15)
     beta16 = commit_file('changed.txt', 'two\n', 'upstream beta16')
     beta17 = commit_file('changed.txt', 'three\n', 'upstream beta17')
+    git('update-ref', 'refs/upstream-master', beta17)
     git('checkout', '-q', 'master')
 
     def run(args, cwd=None):
         return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
 
     monkeypatch.chdir(repo)
-    sync.prepare_merge(run, release('v16'), beta15, beta16)
+    sync.prepare_merge(run, release('v16'), beta16)
     git('commit', '-qm', 'Backport upstream release v16\n\nUpstream-Commit: ' + beta16)
-    sync.prepare_merge(run, release('v17'), beta16, beta17)
+    sync.prepare_merge(run, release('v17'), beta17)
     git('commit', '-qm', 'Backport upstream release v17\n\nUpstream-Commit: ' + beta17)
 
     assert (repo / 'changed.txt').read_text(encoding='utf-8') == 'three\n'
     assert (repo / 'fork.txt').read_text(encoding='utf-8') == 'fork\n'
     assert sync.upstream_commit_trailer(run, 'HEAD') == beta17
-    assert beta16 in sync.synced_upstream_commits(run)
+    assert sync.upstream_commit_incorporated(run, beta16)
+    assert len(git('rev-list', '--parents', '-n', '1', 'HEAD').stdout.split()) == 3
 
 
 def test_merge_tree_uncontrolled_conflict_leaves_worktree_unchanged(monkeypatch, tmp_path):
@@ -570,7 +583,6 @@ def test_merge_tree_uncontrolled_conflict_leaves_worktree_unchanged(monkeypatch,
     (repo / 'conflicted.txt').write_text('base\n', encoding='utf-8')
     git('add', 'conflicted.txt')
     git('commit', '-qm', 'base')
-    base = git('rev-parse', 'HEAD').stdout.strip()
     git('checkout', '-q', '-b', 'upstream')
     (repo / 'conflicted.txt').write_text('upstream\n', encoding='utf-8')
     git('commit', '-qam', 'upstream')
@@ -585,7 +597,7 @@ def test_merge_tree_uncontrolled_conflict_leaves_worktree_unchanged(monkeypatch,
 
     monkeypatch.chdir(repo)
     with pytest.raises(sync.SyncError, match='conflicts: conflicted.txt'):
-        sync.prepare_merge(run, release('v1'), base, upstream)
+        sync.prepare_merge(run, release('v1'), upstream)
 
     assert (repo / 'conflicted.txt').read_text(encoding='utf-8') == 'fork\n'
     assert git('status', '--porcelain').stdout == before_status
@@ -596,13 +608,12 @@ def test_merge_validated_release_recreates_exact_tree(monkeypatch):
     events = []
     monkeypatch.setattr(sync, 'validate_static_release_state', lambda *_: events.append('static'))
     monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: events.append('normalize'))
-    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'validated-tree', 'base-commit')
+    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'validated-tree')
 
     sync.merge_validated_release(run, release('v1'), entry)
 
     assert events == ['normalize', 'static']
-    assert ('git', 'merge-tree', '--write-tree', '--merge-base', 'base-commit', '--name-only', 'HEAD',
-            'upstream-commit') in [call[0] for call in run.calls]
+    assert ('git', 'merge', '--no-ff', '--no-commit', 'upstream-commit') in [call[0] for call in run.calls]
     assert run.calls[-1][0] == (
         'git', 'commit', '--allow-empty', '-m', 'Backport upstream release v1\n\nUpstream-Commit: upstream-commit')
 
@@ -611,20 +622,20 @@ def test_merge_validated_release_rejects_tree_mismatch_before_commit(monkeypatch
     run = runner_for({('git', 'write-tree'): completed('write-tree', stdout='other-tree\n')})
     monkeypatch.setattr(sync, 'validate_static_release_state', lambda *_: None)
     monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: None)
-    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'validated-tree', 'base-commit')
+    entry = sync.ValidatedRelease('v1', 'upstream-commit', 'validated-tree')
 
     with pytest.raises(sync.SyncError, match='does not match the validated tree'):
         sync.merge_validated_release(run, release('v1'), entry)
 
     commands = [call[0] for call in run.calls]
-    assert ('git', 'reset', '--hard', '-q', 'HEAD') in commands
+    assert ('git', 'merge', '--abort') in commands
     assert not any(command[:2] == ('git', 'commit') for command in commands)
 
 
 def test_publish_validated_sync_does_not_publish_when_push_is_rejected(monkeypatch):
     baseline = release('v0', '2025-12-31T00:00:00Z')
     item = release('v1')
-    entry = sync.ValidatedRelease('v1', 'commit-v1', 'tree', 'commit-v0')
+    entry = sync.ValidatedRelease('v1', 'commit-v1', 'tree')
     payload = json.dumps([entry._asdict()])
     events = []
     push = ('git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/master', 'refs/tags/v1:refs/tags/v1')
@@ -707,15 +718,15 @@ def test_validate_sync_reports_releases_validated_before_a_later_failure(monkeyp
     monkeypatch.setattr(sync, 'validate_existing_fork_tag', lambda *_: None)
     monkeypatch.setattr(sync, 'expected_asset_name', lambda *_: 'v1.zip')
 
-    def merge(_run, item, _base, _commit):
+    def merge(_run, item, _commit):
         if item.tag == 'v3':
             raise sync.SyncError('bad release')
         return None
 
     monkeypatch.setattr(sync, 'merge_release', merge)
     monkeypatch.setattr(sync, 'validated_entry',
-                        lambda _run, item, commit, ref='HEAD', base_commit=None:
-                        sync.ValidatedRelease(item.tag, commit, 'tree-' + item.tag, base_commit))
+                        lambda _run, item, commit, ref='HEAD':
+                        sync.ValidatedRelease(item.tag, commit, 'tree-' + item.tag))
 
     with pytest.raises(sync.SyncError, match='bad release'):
         sync.validate_sync(run=lambda args, cwd=None: completed(args))
@@ -725,7 +736,6 @@ def test_validate_sync_reports_releases_validated_before_a_later_failure(monkeyp
     payload = next(line.removeprefix('releases=') for line in lines if line.startswith('releases='))
     entries = json.loads(payload)
     assert [entry['tag'] for entry in entries] == ['v2']
-    assert entries[0]['base_commit'] == 'v1'
 
 
 def test_workflow_publish_job_can_use_outputs_from_a_failed_validation_job():
@@ -738,33 +748,6 @@ def test_workflow_publish_job_can_use_outputs_from_a_failed_validation_job():
     assert '!cancelled()' in publish_condition
     assert "needs.validate.outputs.count != ''" in publish_condition
     assert "needs.validate.outputs.count != '0'" in publish_condition
-
-
-def test_latest_incorporated_base_before_uses_newest_prior_release(monkeypatch):
-    releases = [release('v0', '2025-12-30T00:00:00Z'), release('v1', '2025-12-31T00:00:00Z'), release('v2')]
-    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: 'commit-' + tag)
-    monkeypatch.setattr(sync, 'upstream_commit_incorporated',
-                        lambda _run, commit: commit in {'commit-v0', 'commit-v1'})
-
-    assert sync.latest_incorporated_base_before(lambda args, cwd=None: completed(args), releases, 'v2') == 'commit-v1'
-
-
-def test_publish_validated_sync_rejects_a_forged_merge_base(monkeypatch):
-    baseline = release('v0', '2025-12-31T00:00:00Z')
-    item = release('v1')
-    entry = sync.ValidatedRelease('v1', 'commit-v1', 'tree', 'forged-base')
-    payload = json.dumps([entry._asdict()])
-    monkeypatch.setattr(sync, 'ensure_ready', lambda *_: None)
-    monkeypatch.setattr(sync, 'ensure_upstream_tags', lambda *_: None)
-    monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [baseline, item])
-    monkeypatch.setattr(sync, 'upstream_commit', lambda _run, tag: 'commit-' + tag)
-    monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
-    monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
-    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'commit-v0')
-    monkeypatch.setattr(sync, 'merge_validated_release', lambda *_: pytest.fail('forged base must not be used'))
-
-    with pytest.raises(sync.SyncError, match='does not match the fork state'):
-        sync.publish_validated_sync(payload, run=lambda args, cwd=None: completed(args))
 
 
 def test_github_asset_name_matches_platform_normalization():
@@ -821,3 +804,132 @@ def test_build_release_asset_uses_github_normalized_filename(tmp_path):
 
     assert os.path.basename(target) == 'plugin.video.youtube-8.0.0.beta15.zip'
     assert os.path.exists(target)
+
+
+def test_existing_fork_tag_rejects_upstream_release_without_true_ancestry(monkeypatch):
+    item = release('v1')
+
+    def ancestors(_run, commit, ref='HEAD'):
+        return (commit, ref) == ('tag-commit', 'origin/master')
+
+    monkeypatch.setattr(sync, 'local_tag_commit', lambda *_: 'tag-commit')
+    monkeypatch.setattr(sync, 'is_ancestor', ancestors)
+    monkeypatch.setattr(sync, 'upstream_commit_trailer', lambda *_: 'upstream-commit')
+
+    with pytest.raises(sync.SyncError, match='not true-merged'):
+        sync.validate_existing_fork_tag(lambda args, cwd=None: completed(args), item, 'upstream-commit')
+
+
+def test_publish_checkout_uses_workflow_capable_token_with_github_token_fallback():
+    workflow_path = os.path.join(ROOT, '.github', 'workflows', 'sync-upstream-release.yml')
+    with open(workflow_path, encoding='utf-8') as handle:
+        workflow = handle.read()
+
+    assert 'token: ${{ secrets.UPSTREAM_SYNC_TOKEN || secrets.GITHUB_TOKEN }}' in workflow
+    assert 'GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || secrets.GITHUB_TOKEN }}' in workflow
+
+
+def test_merge_validated_release_preserves_true_upstream_parent(monkeypatch, tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+
+    def git(*args, check=True):
+        result = subprocess.run(('git', '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test') + args,
+                                cwd=repo, text=True, capture_output=True)
+        if check and result.returncode:
+            raise AssertionError('git %s failed: %s' % (args, result.stderr))
+        return result
+
+    subprocess.run(('git', 'init', '-q', '-b', 'master'), cwd=repo, check=True, capture_output=True)
+    (repo / 'changed.txt').write_text('base\n', encoding='utf-8')
+    git('add', 'changed.txt')
+    git('commit', '-qm', 'base')
+    git('checkout', '-q', '-b', 'upstream')
+    (repo / 'changed.txt').write_text('upstream\n', encoding='utf-8')
+    git('commit', '-qam', 'upstream release')
+    upstream_commit = git('rev-parse', 'HEAD').stdout.strip()
+    git('checkout', '-q', 'master')
+    (repo / 'fork.txt').write_text('fork\n', encoding='utf-8')
+    git('add', 'fork.txt')
+    git('commit', '-qm', 'fork patch')
+    pre_merge_head = git('rev-parse', 'HEAD').stdout.strip()
+
+    def run(args, cwd=None):
+        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
+
+    monkeypatch.chdir(repo)
+    item = release('v1')
+    sync.prepare_merge(run, item, upstream_commit)
+    validated_tree = git('write-tree').stdout.strip()
+    sync.abort_merge(run)
+    assert git('rev-parse', 'HEAD').stdout.strip() == pre_merge_head
+
+    monkeypatch.setattr(sync, 'validate_static_release_state', lambda *_: None)
+    entry = sync.ValidatedRelease('v1', upstream_commit, validated_tree)
+    sync.merge_validated_release(run, item, entry)
+
+    parents = git('show', '-s', '--format=%P', 'HEAD').stdout.split()
+    assert parents[0] == pre_merge_head
+    assert parents[1] == upstream_commit
+    assert git('write-tree').stdout.strip() == validated_tree
+
+
+def test_incorporation_accepts_explicit_fork_merge_without_trailer():
+    commit = 'upstream-commit'
+    fork_merge = 'fork-merge'
+    output = '%s fork-parent %s\nother-merge fork-parent upstream-side-branch\n' % (fork_merge, commit)
+    run = runner_for({
+        ('git', 'merge-base', '--is-ancestor', commit, 'HEAD'): completed('ancestor'),
+        ('git', 'log', '--format=%H %P', '--min-parents=2', 'HEAD', '--not', 'refs/upstream-master'):
+        completed('log', stdout=output),
+    })
+
+    assert sync.upstream_commit_incorporated(run, commit)
+
+
+def test_true_ancestry_without_explicit_fork_merge_is_not_an_incorporated_release():
+    commit = 'upstream-commit'
+    run = runner_for({
+        ('git', 'merge-base', '--is-ancestor', commit, 'HEAD'): completed('ancestor'),
+        ('git', 'log', '--format=%H %P', '--min-parents=2', 'HEAD', '--not', 'refs/upstream-master'):
+        completed('log', stdout='fork-merge fork-parent some-side-branch\n'),
+    })
+
+    assert not sync.upstream_commit_incorporated(run, commit)
+
+
+def test_manual_merge_without_trailer_is_boundary_but_incidental_older_release_is_not(monkeypatch, tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+
+    def git(*args, check=True):
+        result = subprocess.run(('git', '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test') + args,
+                                cwd=repo, text=True, capture_output=True)
+        if check and result.returncode:
+            raise AssertionError('git %s failed: %s' % (args, result.stderr))
+        return result
+
+    subprocess.run(('git', 'init', '-q', '-b', 'master'), cwd=repo, check=True, capture_output=True)
+    (repo / 'version.txt').write_text('base\n', encoding='utf-8')
+    git('add', 'version.txt')
+    git('commit', '-qm', 'base')
+    git('checkout', '-q', '-b', 'upstream')
+    (repo / 'version.txt').write_text('beta17\n', encoding='utf-8')
+    git('commit', '-qam', 'upstream beta17')
+    beta17 = git('rev-parse', 'HEAD').stdout.strip()
+    (repo / 'version.txt').write_text('beta18\n', encoding='utf-8')
+    git('commit', '-qam', 'upstream beta18')
+    beta18 = git('rev-parse', 'HEAD').stdout.strip()
+    git('update-ref', 'refs/upstream-master', beta18)
+    git('checkout', '-q', 'master')
+    (repo / 'fork.txt').write_text('fork\n', encoding='utf-8')
+    git('add', 'fork.txt')
+    git('commit', '-qm', 'fork patch')
+    git('merge', '--no-ff', '-m', 'manual upstream beta18 merge', beta18)
+
+    def run(args, cwd=None):
+        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
+
+    monkeypatch.chdir(repo)
+    assert sync.upstream_commit_incorporated(run, beta18)
+    assert not sync.upstream_commit_incorporated(run, beta17)

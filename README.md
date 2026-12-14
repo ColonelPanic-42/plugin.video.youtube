@@ -71,8 +71,8 @@ python scripts/package.py
 
 ## Release automation
 
-`Sync Upstream Release` polls upstream once per hour and can also be run manually from the Actions tab. It uses only the
-built-in `GITHUB_TOKEN`. A manual run can be a dry run or can name one upstream tag.
+`Sync Upstream Release` can be run manually from the Actions tab or by an external scheduler; the optional GitHub cron
+trigger is best-effort. A manual run can be a dry run or can name one upstream tag.
 
 The workflow has two isolated jobs. The read-only validation job merges each pending upstream release, verifies that the
 Nexus backport still passes compilation, lint, tests and `kodi-addon-checker --branch nexus`, and reports the exact
@@ -83,19 +83,23 @@ fork-controlled copy of `scripts/package.py` and publishes a release with the up
 If the release content is already incorporated but the fork tag or release is missing, the workflow validates and
 backfills the missing pieces; this also bootstraps the first release for the already-synced upstream baseline.
 
-Upstream changes are applied as squash commits recording an `Upstream-Commit:` trailer rather than as merge commits that
-retain upstream parents. This is deliberate: `GITHUB_TOKEN` cannot push commits that write `.github/workflows`, and
-GitHub checks the pushed history, not merely the final tree. The merge therefore uses the previous incorporated upstream
-release as an explicit three-way merge base. `.github/workflows`, `.gitea`, `scripts/package.py` and
-`scripts/sync_upstream_release.py` are owned by this fork and are reset to the fork version during synchronization, so
-upstream changes to them are not adopted.
+Upstream changes are applied as real merge commits preserving upstream parents, so the repository's ahead/behind
+relationship with upstream remains meaningful. Immediately after merging, `.github/workflows`, `.gitea`,
+`scripts/package.py` and `scripts/sync_upstream_release.py` are reset to the fork version: upstream changes to those
+automation files remain in the upstream side of the history but are not adopted in the final tree. Each merge commit
+also records an `Upstream-Commit:` trailer for human traceability.
+
+Because upstream workflow-writing commits become reachable from this fork, pushing a release that contains such commits
+requires a workflow-capable token. The workflow uses the optional `UPSTREAM_SYNC_TOKEN` repository secret when present
+and otherwise falls back to the built-in `GITHUB_TOKEN` (which works only for release histories that do not write
+workflow files). For a classic PAT, grant `repo` and `workflow`. For a fine-grained PAT limited to this repository,
+grant Contents read/write and Workflows write. Store it as a repository Actions secret named `UPSTREAM_SYNC_TOKEN`.
 
 A merge conflict outside those fork-controlled paths, version mismatch or validation failure aborts before anything is
 pushed or published, leaving the conflict for manual resolution. Controlled-path conflicts resolve in the fork's favor.
-When resolving a release manually, ensure the first-parent commit on `master` contains `Upstream-Commit: <upstream sha>`
-for that release (or that the upstream commit is a true ancestor); otherwise the automation will not recognize the
-release as incorporated and may try to apply it again. An ordinary PR merge commit or a squash commit with an edited
-message is not enough without that trailer.
+When resolving a release manually, complete it as a real git merge so the upstream release commit is a parent of the
+resolution commit; do not squash it. Keeping the `Upstream-Commit: <upstream sha>` trailer is recommended for
+traceability, but the trailer alone is not sufficient because future merges need the true upstream ancestry.
 
 A failure after a successful push is recoverable: the next run validates the fork tag before reusing it and creates or
 repairs the missing release asset, including completing a draft release left by an interrupted upload. Asset names are
@@ -108,10 +112,10 @@ Operational caveats:
 - GitHub scheduled workflows are best-effort polling, not instant webhook delivery. GitHub may delay or drop scheduled
   runs, disable them after prolonged repository inactivity, or silently stop dispatching them; changing the cron value
   re-registers a stopped schedule. Use the manual Actions run if an immediate sync is needed.
-- The workflow pushes directly to `master`; branch protection that blocks the GitHub Actions bot must be adjusted or
-  the workflow will fail without publishing.
-- Pushes made with `GITHUB_TOKEN` do not trigger the separate CI workflow, so validation is deliberately performed
-  inside the sync workflow before anything is pushed.
+- The workflow pushes directly to `master`; branch protection that blocks the GitHub Actions bot or the
+  `UPSTREAM_SYNC_TOKEN` owner must be adjusted or the workflow will fail without publishing.
+- Pushes made with automation tokens do not necessarily trigger the separate CI workflow, so validation is
+  deliberately performed inside the sync workflow before anything is pushed.
 - Validation is static and unit-test validation, not a fresh Kodi 20 runtime playback test for every upstream release.
 
 ## License
