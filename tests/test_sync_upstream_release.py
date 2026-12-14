@@ -274,6 +274,7 @@ def test_validate_sync_bootstraps_an_already_merged_baseline(monkeypatch):
     monkeypatch.setattr(sync, 'upstream_releases', lambda *_: [item])
     monkeypatch.setattr(sync, 'upstream_commit', lambda *_: 'upstream-commit')
     monkeypatch.setattr(sync, 'is_ancestor', lambda *_: True)
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda *_: True)
     monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
     monkeypatch.setattr(sync, 'validate_bootstrap', lambda *_: events.append('validate'))
@@ -299,6 +300,7 @@ def test_validate_sync_merges_new_releases_after_skipping_complete_baseline(monk
     monkeypatch.setattr(sync, 'is_ancestor',
                         lambda _run, commit, ref='HEAD': (ref == 'HEAD' and commit == 'v1') or
                         (commit, ref) == ('v1', 'v2'))
+    monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'v1')
     monkeypatch.setattr(sync, 'fork_release_state',
                         lambda _run, _repo, tag: fork_state({'v1.zip'}) if tag == 'v1' else None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda _run, tag: tag == 'v1')
@@ -547,6 +549,7 @@ def test_true_merge_chain_handles_sequential_upstream_edits(monkeypatch, tmp_pat
     git('checkout', '-q', '-b', 'upstream', beta15)
     beta16 = commit_file('changed.txt', 'two\n', 'upstream beta16')
     beta17 = commit_file('changed.txt', 'three\n', 'upstream beta17')
+    git('update-ref', 'refs/upstream-master', beta17)
     git('checkout', '-q', 'master')
 
     def run(args, cwd=None):
@@ -869,3 +872,29 @@ def test_merge_validated_release_preserves_true_upstream_parent(monkeypatch, tmp
     assert parents[0] == pre_merge_head
     assert parents[1] == upstream_commit
     assert git('write-tree').stdout.strip() == validated_tree
+
+
+def test_incorporation_requires_explicit_fork_merge_not_mere_true_ancestry():
+    commit = 'upstream-commit'
+    fork_merge = 'fork-merge'
+    output = '%s fork-parent %s\nother-merge fork-parent upstream-side-branch\n' % (fork_merge, commit)
+    run = runner_for({
+        ('git', 'merge-base', '--is-ancestor', commit, 'HEAD'): completed('ancestor'),
+        ('git', 'log', '--format=%H %P', '--min-parents=2', 'HEAD', '--not', 'refs/upstream-master'):
+        completed('log', stdout=output),
+        ('git', 'show', '-s', '--format=%(trailers:key=Upstream-Commit,valueonly)', fork_merge):
+        completed('show', stdout=commit + '\n'),
+    })
+
+    assert sync.upstream_commit_incorporated(run, commit)
+
+
+def test_true_ancestry_without_explicit_fork_merge_is_not_an_incorporated_release():
+    commit = 'upstream-commit'
+    run = runner_for({
+        ('git', 'merge-base', '--is-ancestor', commit, 'HEAD'): completed('ancestor'),
+        ('git', 'log', '--format=%H %P', '--min-parents=2', 'HEAD', '--not', 'refs/upstream-master'):
+        completed('log', stdout='fork-merge fork-parent some-side-branch\n'),
+    })
+
+    assert not sync.upstream_commit_incorporated(run, commit)

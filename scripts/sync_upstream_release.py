@@ -385,7 +385,21 @@ def commit_records_upstream_release(run, fork_commit, upstream_release_commit):
 
 
 def upstream_commit_incorporated(run, commit):
-    return is_ancestor(run, commit)
+    """Whether the fork explicitly synchronized this upstream commit as a release boundary.
+
+    True ancestry alone is not sufficient: a newer upstream merge can incidentally contain an older maintenance
+    release that was never synchronized into this fork. Require a fork merge commit (outside upstream's own history)
+    whose second parent is the release commit and whose trailer records the same commit.
+    """
+    if not is_ancestor(run, commit):
+        return False
+    output = run_checked(run, ('git', 'log', '--format=%H %P', '--min-parents=2',
+                               'HEAD', '--not', 'refs/upstream-master'))
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[2] == commit and upstream_commit_trailer(run, parts[0]) == commit:
+            return True
+    return False
 
 
 def validate_existing_fork_tag(run, release, upstream_release_commit):
