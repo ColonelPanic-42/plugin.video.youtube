@@ -416,8 +416,8 @@ class InnerTube:
 
     def player_reload(self, video_id, client_key, token=None):
         """A fresh player response from the player client with this key, or the TV's (see player_tv), for a
-        SABR stream's reload (see sabr.py): with the server's reload token when it sent one, and from the apps
-        API host when the usual one answers LOGIN_REQUIRED. None for a key that is neither."""
+        SABR stream's reload (see sabr.py): with the server's reload token when it sent one, trying the apps
+        API host as well when the usual one gives no SABR address. None for a key that is neither."""
         if client_key == TV['key']:
             return self.player_tv(video_id, token)[0]
         client = next((c for c in PLAYER_CLIENTS if c['key'] == client_key), None)
@@ -432,8 +432,7 @@ class InnerTube:
             except InnerTubeError as exc:
                 error = exc
                 continue
-            if (resp.get('streamingData', {}).get('serverAbrStreamingUrl')
-                    or resp.get('playabilityStatus', {}).get('status') != 'LOGIN_REQUIRED'):
+            if resp.get('streamingData', {}).get('serverAbrStreamingUrl'):
                 return resp
         if resp is not None:
             return resp

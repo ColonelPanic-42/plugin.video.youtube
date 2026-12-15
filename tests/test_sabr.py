@@ -387,3 +387,17 @@ def test_reload_with_a_sabr_address_does_not_retry(monkeypatch):
     monkeypatch.setattr(innertube.InnerTube, '_post', post)
     assert innertube.InnerTube().player_reload('abcdefghijk', 'android') is RESP
     assert calls == [innertube.API]
+
+
+def test_reload_without_a_sabr_address_tries_the_apps_api(monkeypatch):
+    calls = []
+    direct_only = dict(RESP, streamingData={'adaptiveFormats': FORMATS},
+                       playabilityStatus={'status': 'OK'})
+    responses = [direct_only, RESP]
+
+    def post(self, endpoint, body, client, **kwargs):
+        calls.append(kwargs.get('api'))
+        return responses.pop(0)
+    monkeypatch.setattr(innertube.InnerTube, '_post', post)
+    assert innertube.InnerTube().player_reload('abcdefghijk', 'android') is RESP
+    assert calls == [innertube.API, innertube.APPS_API]
