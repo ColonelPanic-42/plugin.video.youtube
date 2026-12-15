@@ -254,10 +254,30 @@ class ProbeRefusedApi(RefusedApi):
         return resp, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
 
 
-def test_media_probe_refusals_try_the_signed_in_tv_player_first(monkeypatch, sabr_on, solves_n):
+def test_media_probe_refusals_use_the_tv_player_without_app_sabr(monkeypatch, sabr_on, solves_n):
     ok, li = play_refused(monkeypatch, ProbeRefusedApi)
     assert ok and li.path == TV_SABR_URL and li.properties['inputstream'] == 'inputstream.sabr'
     assert li.properties['inputstream.sabr.player_url'] == TV_PLAYER
+
+
+class ProbeRefusedSabrApi(RefusedApi):
+    """Every app client's media probe failed, but the response still has its own SABR address."""
+
+    def player(self, video_id):
+        return RESP, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
+
+    def player_tv(self, video_id, token=None):
+        raise AssertionError('the app response has usable SABR, so the TV fallback should not run')
+
+
+def test_media_probe_refusals_try_the_apps_own_sabr_first(monkeypatch, sabr_on, solves_n):
+    """Its session can stay unprotected where the signed-in TV session asks for a PO token."""
+    xbmcaddon.SETTINGS[sabr.SETTING] = False
+    ok, li = play_refused(monkeypatch, ProbeRefusedSabrApi)
+    assert ok and li.path == SABR_URL and li.properties['inputstream'] == 'inputstream.sabr'
+    assert li.properties['inputstream.sabr.client_name'] == str(ANDROID['id'])
+    assert li.properties['inputstream.sabr.reload_url'] == 'http://127.0.0.1:61152/sabr/abcdefghijk/android'
+    assert 'inputstream.sabr.player_url' not in li.properties
 
 
 def test_media_probe_refusals_remain_the_last_resort_without_the_tv_player(monkeypatch, sabr_on, solves_n):
@@ -344,3 +364,26 @@ def test_reload_asks_the_named_client_with_the_token(monkeypatch):
     assert (endpoint, key, use_auth) == ('player', 'ios', False)
     assert body['playbackContext']['reloadPlaybackContext'] == {'reloadPlaybackParams': {'token': 'T1'}}
     assert api.player_reload('abcdefghijk', 'web') is None  # only the player clients and the TV's
+
+
+def test_reload_retries_login_required_on_the_apps_api(monkeypatch):
+    calls = []
+    responses = [{'playabilityStatus': {'status': 'LOGIN_REQUIRED'}}, RESP]
+
+    def post(self, endpoint, body, client, **kwargs):
+        calls.append(kwargs.get('api'))
+        return responses.pop(0)
+    monkeypatch.setattr(innertube.InnerTube, '_post', post)
+    assert innertube.InnerTube().player_reload('abcdefghijk', 'android') is RESP
+    assert calls == [innertube.API, innertube.APPS_API]
+
+
+def test_reload_with_a_sabr_address_does_not_retry(monkeypatch):
+    calls = []
+
+    def post(self, endpoint, body, client, **kwargs):
+        calls.append(kwargs.get('api'))
+        return RESP
+    monkeypatch.setattr(innertube.InnerTube, '_post', post)
+    assert innertube.InnerTube().player_reload('abcdefghijk', 'android') is RESP
+    assert calls == [innertube.API]
