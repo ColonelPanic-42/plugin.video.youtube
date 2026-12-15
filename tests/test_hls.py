@@ -99,3 +99,30 @@ def test_variants_prefer_the_average_bandwidth():
                           '#EXT-X-STREAM-INF:BANDWIDTH=3000000,AVERAGE-BANDWIDTH=1800000,RESOLUTION=1280x720',
                           'https://example.com/720.m3u8'])
     assert hls.variants(playlist, BASE) == [(720, 0, 'https://example.com/720.m3u8', 1800000)]
+
+
+def test_cap_variants_drops_only_video_above_the_cap():
+    kept = hls.cap_variants(MASTER, BASE, 720)
+    assert 'itag/301' not in kept  # 1080p
+    assert 'itag/300' in kept and 'itag/298' in kept  # both 720p60 variants stay adaptive
+    assert 'itag/91' in kept and 'audio/index.m3u8' in kept  # 144p and the resolution-less audio variant
+    assert 'itag/301/index.m3u8' not in kept
+    lines = kept.splitlines()
+    assert '/hls_playlist/itag/300/index.m3u8' not in lines  # kept variant addresses are absolute
+    assert 'https://manifest.googlevideo.com/hls_playlist/itag/300/index.m3u8' in lines
+
+
+def test_cap_variants_keeps_the_lowest_height_when_none_fit():
+    kept = hls.cap_variants(MASTER, BASE, 100)
+    assert 'itag/91' in kept
+    assert 'itag/300' not in kept and 'itag/298' not in kept and 'itag/301' not in kept
+    assert 'audio/index.m3u8' in kept
+
+
+def test_cap_variants_uses_the_short_side_and_accepts_no_cap():
+    vertical = '\n'.join(['#EXTM3U',
+                          '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1080x1920',
+                          'vertical.m3u8'])
+    assert 'vertical.m3u8' in hls.cap_variants(vertical, BASE, 1080)
+    uncapped = hls.cap_variants(MASTER, BASE, 0)
+    assert 'itag/300' in uncapped and 'itag/301' in uncapped

@@ -941,6 +941,29 @@ def test_play_hls_fallback_serves_only_the_preferred_audio(monkeypatch):
     assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/en.m3u8"' in served
 
 
+def test_play_hls_fallback_caps_the_master_at_maximum_quality(monkeypatch):
+    from test_hls import MASTER
+    from test_mpd import FORMATS
+
+    from resources.lib.youtube import kodi
+    url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'max_quality', 720)
+
+    def reads(u, headers=None, **kw):
+        return 200, MASTER.encode()
+
+    resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
+            'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
+    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
+    ok, li = play(PlayerApi(resp, client=client), monkeypatch, reads=reads)
+    assert ok and li.properties['inputstream'] == 'inputstream.ffmpegdirect'
+    assert 'inputstream.adaptive.chooser_resolution_max' not in li.properties
+    with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
+        served = handle.read()
+    assert 'itag/301' not in served  # 1080p is above the cap
+    assert 'itag/300' in served and 'itag/91' in served  # 720p and 144p remain adaptive
+
+
 def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(monkeypatch):
     from test_hls import MASTER
     from test_mpd import FORMATS

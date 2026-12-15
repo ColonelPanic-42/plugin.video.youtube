@@ -130,6 +130,34 @@ def keep_variant(playlist, base_url, url):
     return '\n'.join(_absolute_media_uri(line, base_url) for line in kept) + '\n'
 
 
+def cap_variants(playlist, base_url, max_height):
+    """The master playlist without variants taller than `max_height` (or without all but the lowest height
+    when none fits). Variants without a resolution are kept: the cap can't judge them. URIs are made
+    absolute, since the copy is served from elsewhere."""
+    lines = [line.strip() for line in playlist.splitlines()]
+    streams = []
+    heights = []
+    for info, uri in _streams(lines):
+        attrs = _attributes(lines[info])
+        width, _, height = attrs.get('RESOLUTION', '').partition('x')
+        short = min(int(width), int(height)) if width.isdigit() and height.isdigit() else 0
+        streams.append((info, uri, short))
+        if short:
+            heights.append(short)
+    limit = 0
+    if max_height and heights:
+        fitting = [height for height in heights if height <= max_height]
+        limit = max_height if fitting else min(heights)
+    dropped = set()
+    for info, uri, height in streams:
+        if not height or not limit or height <= limit:
+            lines[uri] = urllib.parse.urljoin(base_url, lines[uri])
+        else:
+            dropped.update((info, uri))
+    kept = (line for index, line in enumerate(lines) if index not in dropped)
+    return '\n'.join(_absolute_media_uri(line, base_url) for line in kept) + '\n'
+
+
 def _absolute_media_uri(line, base_url):
     if not line.startswith('#EXT-X-MEDIA:'):
         return line

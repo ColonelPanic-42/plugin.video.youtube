@@ -1972,10 +1972,12 @@ class Plugin(pages.Pages):
                 path, mime = self._stream_source(video_id, resp, ua, live, prefer_hls)
         if not path:
             return None
+        use_ffmpegdirect = prefer_hls and mime == HLS_MIME and not live
         li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')),
-                          ffmpegdirect=prefer_hls and mime == HLS_MIME and not live)
+                          ffmpegdirect=use_ffmpegdirect)
         if not self.params.get('choose'):
-            _cap_resolution(li)
+            if not use_ffmpegdirect:
+                _cap_resolution(li)
             if live:
                 # ISA's adaptive start picks a live stream's quality by a guess at the bandwidth and, on Kodi 21,
                 # stays there: 480p30 of a 1080p60 stream. Fixed resolution plays the best within the cap.
@@ -2167,12 +2169,13 @@ class Plugin(pages.Pages):
         return self._stream_source(video_id, resp, ua, live, prefer_hls)
 
     def _hls_fallback_source(self, video_id, url, ua):
-        """Where ffmpegdirect should play fallback HLS from: a local copy with only the preferred audio
-        rendition per group when the service is up, else YouTube's master playlist itself."""
+        """Where ffmpegdirect should play fallback HLS from: a local copy within Maximum quality and with only
+        the preferred audio rendition per group when the service is up, else YouTube's master playlist itself."""
         playlist = self._hls_playlist(url, ua)
         if playlist:
             playlist = hls.preferred_audio(playlist, url, audio_pref=kodi.setting('audio_track') or 'original',
                                            ui_lang=self.api.hl)
+            playlist = hls.cap_variants(playlist, url, kodi.setting_int('max_quality'))
             path = self._serve_hls(video_id, playlist, url)
             if path:
                 return path
