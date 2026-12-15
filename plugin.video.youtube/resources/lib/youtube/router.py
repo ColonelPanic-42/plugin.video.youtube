@@ -1845,9 +1845,11 @@ class Plugin(pages.Pages):
             if resp is None:
                 return self._fail_resolve(_player_error_message(exc))
             client = TV
+        refused = None
         if client.get(MEDIA_REFUSED):
             tv_resp, tv_player_url = self._tv_fallback(video_id)
             if tv_resp is not None:
+                refused = (resp, client)
                 resp, player_url = tv_resp, tv_player_url
                 client = TV
         live = _is_live(resp)
@@ -1856,6 +1858,10 @@ class Plugin(pages.Pages):
         # The TV player's streams play only through inputstream.sabr, whatever the SABR playback setting.
         sabr_wanted = player_url is not None or self._wants_sabr(live)
         li = self._sabr_item(video_id, resp, client, player_url) if sabr_wanted else None
+        if li is None and refused is not None:
+            kodi.log('the TV player streams are unusable for %s; trying the refused app streams' % video_id)
+            resp, client = refused
+            player_url = None
         if li is None and player_url is None:
             li = self._adaptive_item(video_id, resp, client, live)
         if li is False:  # the viewer cancelled the choice of quality

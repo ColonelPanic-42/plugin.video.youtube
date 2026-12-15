@@ -269,6 +269,15 @@ def test_media_probe_refusals_remain_the_last_resort_without_the_tv_player(monke
     assert ok and li.properties['inputstream'] == 'inputstream.adaptive'
 
 
+def test_unusable_tv_streams_remain_the_last_resorts_fallback(monkeypatch, sabr_on, solves_n):
+    """The TV fallback is tried first, but cannot end playback when its SABR item cannot be built."""
+    class BrokenTv(ProbeRefusedApi):
+        tv_resp = dict(TV_RESP, playerConfig={})
+
+    ok, li = play_refused(monkeypatch, BrokenTv)
+    assert ok and li.properties['inputstream'] == 'inputstream.adaptive'
+
+
 @pytest.mark.parametrize('why', ['signed out', 'old inputstream.sabr', 'not installed', 'tv refuses', 'live',
                                  'no sabr address'])
 def test_otherwise_the_refusal_stands(monkeypatch, sabr_on, solves_n, why):
