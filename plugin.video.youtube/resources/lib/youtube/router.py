@@ -45,7 +45,7 @@ from . import (
     v7bookmarks,
     watchlater,
 )
-from .innertube import TV, WATCH_LATER, InnerTube, InnerTubeError
+from .innertube import MEDIA_REFUSED, PREFER_HLS, TV, WATCH_LATER, InnerTube, InnerTubeError
 
 BASE_URL = 'plugin://%s/' % kodi.ADDON_ID
 ROW_PAGES = 3  # pages of rows per listing at least: one page holds only three or four rows
@@ -68,6 +68,7 @@ MENU_ENTRIES = ('quality', 'play_mode', 'from_start', 'channel', 'related', 'com
 # stream offered before they start (MPV) take 15-40 seconds over a whole manifest.
 SINGLE_VIDEO, SINGLE_AUDIO, SINGLE_SUBTITLE = 'single_video', 'single_audio', 'single_subtitle'
 ISA = 'inputstream.adaptive'
+FFMPEGDIRECT = 'inputstream.ffmpegdirect'
 RATE_TIMEOUT = 2  # seconds for the read of a format's index: playback waits on it
 DASH_MIME = 'application/dash+xml'
 HLS_MIME = 'application/vnd.apple.mpegurl'
@@ -496,17 +497,23 @@ def manifest_height_cap(max_quality):
     return max_quality if 0 < max_quality < ISA_RESOLUTIONS[-1][0] else 0
 
 
-def _stream_item(path, mime, ua, from_start=False):
-    """The ListItem inputstream.adaptive plays, with YouTube's user agent on every request. A live stream starts at
-    the live edge, or with `from_start` at the start of what YouTube keeps of it (about the last hour)."""
+def _stream_item(path, mime, ua, from_start=False, ffmpegdirect=False):
+    """The ListItem for a manifest. inputstream.adaptive carries YouTube's user agent on every request;
+    inputstream.ffmpegdirect plays the demuxed HLS whose packed-audio renditions inputstream.adaptive leaves
+    silent. A live stream starts at the live edge, or with `from_start` at the start of what YouTube keeps of
+    it (about the last hour)."""
     headers = 'User-Agent=%s' % urllib.parse.quote(ua)
     li = xbmcgui.ListItem(path=path, offscreen=True)
     li.setMimeType(mime)
     li.setContentLookup(False)
-    li.setProperty('inputstream', ISA)
-    li.setProperty(ISA + '.manifest_type', MANIFEST_TYPES[mime])
-    li.setProperty(ISA + '.manifest_headers', headers)
-    li.setProperty(ISA + '.stream_headers', headers)
+    if ffmpegdirect:
+        li.setProperty('inputstream', FFMPEGDIRECT)
+        li.setProperty(FFMPEGDIRECT + '.manifest_type', MANIFEST_TYPES[mime])
+    else:
+        li.setProperty('inputstream', ISA)
+        li.setProperty(ISA + '.manifest_type', MANIFEST_TYPES[mime])
+        li.setProperty(ISA + '.manifest_headers', headers)
+        li.setProperty(ISA + '.stream_headers', headers)
     if from_start:
         li.setProperty(ISA + '.play_timeshift_buffer', 'true')
     return li
@@ -1845,12 +1852,23 @@ class Plugin(pages.Pages):
             if resp is None:
                 return self._fail_resolve(_player_error_message(exc))
             client = TV
+        refused = None
+        if client.get(MEDIA_REFUSED):
+            tv_resp, tv_player_url = self._tv_fallback(video_id)
+            if tv_resp is not None:
+                refused = (resp, client)
+                resp, player_url = tv_resp, tv_player_url
+                client = TV
         live = _is_live(resp)
         if live and client is not TV:
             resp, client = self._muxed_live(video_id, resp, client)
         # The TV player's streams play only through inputstream.sabr, whatever the SABR playback setting.
         sabr_wanted = player_url is not None or self._wants_sabr(live)
         li = self._sabr_item(video_id, resp, client, player_url) if sabr_wanted else None
+        if li is None and refused is not None:
+            kodi.log('the TV player streams are unusable for %s; trying the refused app streams' % video_id)
+            resp, client = refused
+            player_url = None
         if li is None and player_url is None:
             li = self._adaptive_item(video_id, resp, client, live)
         if li is False:  # the viewer cancelled the choice of quality
@@ -1939,10 +1957,11 @@ class Plugin(pages.Pages):
         """The ListItem inputstream.adaptive plays: the sound only, a chosen quality or every quality. False when
         the viewer cancels the choice of quality, None with nothing to play."""
         ua = client['ua']
+        prefer_hls = bool(client.get(PREFER_HLS))
         if self._wants_audio_only(live):
-            path, mime = self._audio_source(video_id, resp, ua, live)
+            path, mime = self._audio_source(video_id, resp, ua, live, prefer_hls)
         elif self.params.get('choose'):
-            path, mime = self._chosen_source(video_id, resp, ua, live)
+            path, mime = self._chosen_source(video_id, resp, ua, live, prefer_hls)
             if path is False:
                 return False
         else:
@@ -1950,12 +1969,15 @@ class Plugin(pages.Pages):
             if path:
                 mime, ua = DASH_MIME, live_ua
             else:
-                path, mime = self._stream_source(video_id, resp, ua, live)
+                path, mime = self._stream_source(video_id, resp, ua, live, prefer_hls)
         if not path:
             return None
-        li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')))
+        use_ffmpegdirect = prefer_hls and mime == HLS_MIME and not live
+        li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')),
+                          ffmpegdirect=use_ffmpegdirect)
         if not self.params.get('choose'):
-            _cap_resolution(li)
+            if not use_ffmpegdirect:
+                _cap_resolution(li)
             if live:
                 # ISA's adaptive start picks a live stream's quality by a guess at the bandwidth and, on Kodi 21,
                 # stays there: 480p30 of a 1080p60 stream. Fixed resolution plays the best within the cap.
@@ -2087,36 +2109,44 @@ class Plugin(pages.Pages):
             return None, None
         return (resp, client) if resp and _is_live(resp) else (None, None)
 
-    def _stream_source(self, video_id, resp, ua, live):
-        """(path, mime) to play: the local DASH manifest, else YouTube's HLS manifest, else (None, None)."""
+    def _stream_source(self, video_id, resp, ua, live, prefer_hls=False):
+        """(path, mime) to play: the local DASH manifest, else YouTube's HLS manifest, else (None, None).
+        With prefer_hls the direct media is known untrusted, so HLS comes first."""
+        hls_url = resp.get('streamingData', {}).get('hlsManifestUrl')
+        if prefer_hls and hls_url:
+            return self._hls_fallback_source(video_id, hls_url, ua), HLS_MIME
         if not live:
             path = self._serve_manifest(video_id, resp, ua)
             if path:
                 return path, DASH_MIME
-        hls = resp.get('streamingData', {}).get('hlsManifestUrl')
-        if hls:
-            return _relayed(hls, video_id), HLS_MIME
+        if hls_url:
+            return _relayed(hls_url, video_id), HLS_MIME
         return None, None
 
-    def _audio_source(self, video_id, resp, ua, live):
+    def _audio_source(self, video_id, resp, ua, live, prefer_hls=False):
         """(path, mime) of a manifest with only the audio, else what _stream_source would play."""
-        manifest = mpd.build_audio(resp, audio_pref=kodi.setting('audio_track') or 'original', ui_lang=self.api.hl,
-                                   audio_codecs=_audio_codecs(), audio_codec=kodi.setting('audio_codec') or 'any',
-                                   surround=kodi.setting_bool('audio_surround'),
-                                   remove_similar=kodi.setting_bool('remove_similar_streams'),
-                                   single_audio=kodi.setting_bool(SINGLE_AUDIO))
-        path = self._write_manifest(video_id, manifest) if manifest else None
-        if path:
-            return path, DASH_MIME
-        return self._stream_source(video_id, resp, ua, live)
+        hls_preferred = prefer_hls and resp.get('streamingData', {}).get('hlsManifestUrl')
+        if not hls_preferred:
+            manifest = mpd.build_audio(resp, audio_pref=kodi.setting('audio_track') or 'original', ui_lang=self.api.hl,
+                                       audio_codecs=_audio_codecs(), audio_codec=kodi.setting('audio_codec') or 'any',
+                                       surround=kodi.setting_bool('audio_surround'),
+                                       remove_similar=kodi.setting_bool('remove_similar_streams'),
+                                       single_audio=kodi.setting_bool(SINGLE_AUDIO))
+            path = self._write_manifest(video_id, manifest) if manifest else None
+            if path:
+                return path, DASH_MIME
+        return self._stream_source(video_id, resp, ua, live, prefer_hls)
 
-    def _chosen_source(self, video_id, resp, ua, live):
-        """Like _stream_source, at a quality the viewer picks: a DASH manifest of only that quality, or a live
-        stream's HLS playlist cut down to that variant. (False, None) when they cancel. With nothing to
-        choose from, it plays as _stream_source would."""
-        if live:
-            url = resp.get('streamingData', {}).get('hlsManifestUrl')
+    def _chosen_source(self, video_id, resp, ua, live, prefer_hls=False):
+        """Like _stream_source, at a quality the viewer picks: a DASH manifest of only that quality, or an
+        HLS playlist cut down to that variant. (False, None) when they cancel. With nothing to choose
+        from, it plays as _stream_source would."""
+        url = resp.get('streamingData', {}).get('hlsManifestUrl')
+        if live or (prefer_hls and url):
             playlist = self._hls_playlist(url, ua)
+            if playlist and prefer_hls:
+                playlist = hls.preferred_audio(playlist, url, audio_pref=kodi.setting('audio_track') or 'original',
+                                               ui_lang=self.api.hl)
             options = hls.variants(playlist, url) if playlist else []
             if options:
                 index = _select_quality([quality_label(height, fps, bitrate=rate) for height, fps, _, rate in options])
@@ -2136,7 +2166,20 @@ class Plugin(pages.Pages):
                 path = self._serve_manifest(video_id, resp, ua, quality=options[index])
                 if path:
                     return path, DASH_MIME
-        return self._stream_source(video_id, resp, ua, live)
+        return self._stream_source(video_id, resp, ua, live, prefer_hls)
+
+    def _hls_fallback_source(self, video_id, url, ua):
+        """Where ffmpegdirect should play fallback HLS from: a local copy within Maximum quality and with only
+        the preferred audio rendition per group when the service is up, else YouTube's master playlist itself."""
+        playlist = self._hls_playlist(url, ua)
+        if playlist:
+            playlist = hls.preferred_audio(playlist, url, audio_pref=kodi.setting('audio_track') or 'original',
+                                           ui_lang=self.api.hl)
+            playlist = hls.cap_variants(playlist, url, kodi.setting_int('max_quality'))
+            path = self._serve_hls(video_id, playlist, url)
+            if path:
+                return path
+        return _relayed(url, video_id)
 
     @staticmethod
     def _hls_playlist(url, ua):

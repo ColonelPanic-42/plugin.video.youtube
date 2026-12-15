@@ -246,6 +246,38 @@ def test_the_tv_fallback_needs_no_sabr_playback_setting(monkeypatch, sabr_on, so
     assert li.properties['inputstream.sabr.player_url'] == TV_PLAYER
 
 
+class ProbeRefusedApi(RefusedApi):
+    """Every app client's media probe failed, but the response is kept as a last resort."""
+
+    def player(self, video_id):
+        resp = dict(RESP, streamingData={'adaptiveFormats': FORMATS})
+        return resp, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
+
+
+def test_media_probe_refusals_try_the_signed_in_tv_player_first(monkeypatch, sabr_on, solves_n):
+    ok, li = play_refused(monkeypatch, ProbeRefusedApi)
+    assert ok and li.path == TV_SABR_URL and li.properties['inputstream'] == 'inputstream.sabr'
+    assert li.properties['inputstream.sabr.player_url'] == TV_PLAYER
+
+
+def test_media_probe_refusals_remain_the_last_resort_without_the_tv_player(monkeypatch, sabr_on, solves_n):
+    class SignedOut(ProbeRefusedApi):
+        def signed_in(self):
+            return False
+
+    ok, li = play_refused(monkeypatch, SignedOut)
+    assert ok and li.properties['inputstream'] == 'inputstream.adaptive'
+
+
+def test_unusable_tv_streams_remain_the_last_resorts_fallback(monkeypatch, sabr_on, solves_n):
+    """The TV fallback is tried first, but cannot end playback when its SABR item cannot be built."""
+    class BrokenTv(ProbeRefusedApi):
+        tv_resp = dict(TV_RESP, playerConfig={})
+
+    ok, li = play_refused(monkeypatch, BrokenTv)
+    assert ok and li.properties['inputstream'] == 'inputstream.adaptive'
+
+
 @pytest.mark.parametrize('why', ['signed out', 'old inputstream.sabr', 'not installed', 'tv refuses', 'live',
                                  'no sabr address'])
 def test_otherwise_the_refusal_stands(monkeypatch, sabr_on, solves_n, why):
