@@ -1998,8 +1998,9 @@ class Plugin(pages.Pages):
 
     def _can_play_sabr(self, live):
         """Whether inputstream.sabr can play this: a video played with its picture at every quality, with
-        inputstream.sabr installed and the service running to answer its reloads."""
-        if live or self.params.get('choose') or self._wants_audio_only(live):
+        inputstream.sabr installed and the service running to answer its reloads. It fetches media itself,
+        so it can't honour the video relay."""
+        if live or self.params.get('choose') or self._wants_audio_only(live) or relay.enabled():
             return False
         port = xbmcgui.Window(10000).getProperty(http.PORT_PROPERTY)
         return bool(port) and sabr.installed()

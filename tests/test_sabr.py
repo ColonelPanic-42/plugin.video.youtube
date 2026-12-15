@@ -280,6 +280,14 @@ def test_media_probe_refusals_try_the_apps_own_sabr_first(monkeypatch, sabr_on, 
     assert 'inputstream.sabr.player_url' not in li.properties
 
 
+def test_media_probe_refusals_do_not_bypass_the_video_proxy(monkeypatch, sabr_on, solves_n):
+    """inputstream.sabr fetches media itself, so relayed video stays on inputstream.adaptive."""
+    monkeypatch.setattr(router.relay, 'enabled', lambda: True)
+    xbmcaddon.SETTINGS[sabr.SETTING] = False
+    ok, li = play_refused(monkeypatch, ProbeRefusedSabrApi)
+    assert ok and li.properties['inputstream'] == 'inputstream.adaptive'
+
+
 class LiveProbeRefusedSabrApi(RefusedApi):
     """A refused live response with SABR metadata; live playback must keep its adaptive controls."""
     tv_resp = dict(TV_RESP, videoDetails=dict(RESP['videoDetails'], isLive=True))
