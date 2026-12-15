@@ -918,7 +918,9 @@ def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(mo
 
     from resources.lib.youtube import http, kodi
     url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
-    monkeypatch.setattr(http, 'request', lambda u, headers=None, **kw: (200, MASTER.encode()))
+    master = MASTER.replace('URI="https://manifest.googlevideo.com/hls_playlist/itag/233/index.m3u8"',
+                            'URI="audio/index.m3u8"')
+    monkeypatch.setattr(http, 'request', lambda u, headers=None, **kw: (200, master.encode()))
     resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
             'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
     client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
@@ -928,6 +930,7 @@ def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(mo
     with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
         served = handle.read()
     assert 'itag/300' in served and 'itag/301' not in served
+    assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/audio/index.m3u8"' in served
 
 
 def test_play_offers_single_streams_for_external_players(monkeypatch):

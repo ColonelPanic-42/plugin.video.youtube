@@ -82,4 +82,18 @@ def keep_variant(playlist, base_url, url):
             lines[uri] = absolute
         else:
             dropped.update((info, uri))
-    return '\n'.join(line for index, line in enumerate(lines) if index not in dropped) + '\n'
+    kept = (line for index, line in enumerate(lines) if index not in dropped)
+    return '\n'.join(_absolute_media_uri(line, base_url) for line in kept) + '\n'
+
+
+def _absolute_media_uri(line, base_url):
+    if not line.startswith('#EXT-X-MEDIA:'):
+        return line
+
+    def replace(match):
+        key, value = match.groups()
+        if key != 'URI':
+            return match.group(0)
+        return 'URI="%s"' % urllib.parse.urljoin(base_url, value.strip('"'))
+
+    return _ATTRIBUTE.sub(replace, line)

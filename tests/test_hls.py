@@ -58,6 +58,14 @@ def test_keep_variant_makes_its_uri_absolute():
     assert kept.splitlines()[-1] == 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/itag/301/index.m3u8'
 
 
+def test_keep_variant_makes_a_relative_audio_uri_absolute():
+    master = MASTER.replace('URI="https://manifest.googlevideo.com/hls_playlist/itag/233/index.m3u8"',
+                            'URI="audio/index.m3u8"')
+    kept = hls.keep_variant(master, BASE, hls.variants(master, BASE)[0][2])
+    audio = next(line for line in kept.splitlines() if line.startswith('#EXT-X-MEDIA:'))
+    assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/audio/index.m3u8"' in audio
+
+
 def test_variants_prefer_the_average_bandwidth():
     playlist = '\n'.join(['#EXTM3U',
                           '#EXT-X-STREAM-INF:BANDWIDTH=3000000,AVERAGE-BANDWIDTH=1800000,RESOLUTION=1280x720',
