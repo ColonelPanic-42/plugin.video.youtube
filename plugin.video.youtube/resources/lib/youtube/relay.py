@@ -15,6 +15,7 @@ Connections to the video hosts are kept open and reused: the player asks for man
 video, and a new proxy handshake and TLS for each would slow starting and seeking."""
 import base64
 import http.client
+import posixpath
 import re
 import threading
 import urllib.parse
@@ -39,6 +40,7 @@ RETURNED = ('Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges') 
 _IMAGE_HOST = re.compile(r'(^|\.)(ytimg|ggpht)\.com$|^yt\d\.googleusercontent\.com$')
 _BASE_URL = re.compile(r'<BaseURL>([^<]+)</BaseURL>')
 _URI_ATTRIBUTE = re.compile(r'URI="([^"]+)"')
+_MEDIA_EXTENSION = re.compile(r'\.[A-Za-z0-9]{1,8}\Z')
 
 
 def enabled():
@@ -48,9 +50,12 @@ def enabled():
 
 def url(upstream, port, video_id=None):
     """The relay address for a YouTube address. `video_id` goes in the query, so the playing file names
-    the video (playback and history find the video that way)."""
+    the video (playback and history find the video that way). The upstream file extension is repeated in
+    a trailing path segment: ffmpeg's HLS demuxer refuses opaque segment addresses otherwise."""
     token = base64.urlsafe_b64encode(upstream.encode('utf-8')).decode('ascii').rstrip('=')
-    return 'http://127.0.0.1:%s%s%s%s' % (port, PREFIX, token, '?v=' + video_id if video_id else '')
+    extension = posixpath.splitext(urllib.parse.urlsplit(upstream).path)[1]
+    suffix = '/media' + extension if _MEDIA_EXTENSION.fullmatch(extension) else ''
+    return 'http://127.0.0.1:%s%s%s%s%s' % (port, PREFIX, token, suffix, '?v=' + video_id if video_id else '')
 
 
 def upstream_of(path):
@@ -58,7 +63,7 @@ def upstream_of(path):
     the relay can't be used as an open proxy)."""
     if not path.startswith(PREFIX):
         return None
-    token = path[len(PREFIX):].split('?', 1)[0]
+    token = path[len(PREFIX):].split('?', 1)[0].split('/', 1)[0]
     try:
         upstream = base64.urlsafe_b64decode(token + '=' * (-len(token) % 4)).decode('utf-8')
     except (ValueError, UnicodeDecodeError):
