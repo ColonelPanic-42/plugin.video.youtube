@@ -469,16 +469,20 @@ class InnerTube:
                 # one extra request.
                 api = APPS_API
                 resp, status = self._player_on(api, video_id, cpn, client)
+            candidates = [resp] if resp else []
             if resp and in_po_token_experiment(resp) and not visitor_refreshed:
                 visitor_refreshed = True
-                resp, status = self._player_with_fresh_visitor(api, video_id, cpn, client, resp, status)
-            if resp:
-                route = self._media_route(resp, client)
+                fresh = self._player_with_fresh_visitor(api, video_id, cpn, client)
+                if fresh:
+                    candidates.insert(0, fresh)
+            for candidate in candidates:
+                route = self._media_route(candidate, client)
                 if route:
                     if route == 'hls':
                         client = dict(client, **{PREFER_HLS: True})
-                    return resp, client
-                refused.append((resp, client))
+                    return candidate, client
+            if candidates:
+                refused.append((candidates[0], client))
         if refused:
             # A probe can be wrong for a connection reason of its own. The router asks the signed-in TV
             # player first; this first refusal stays as the last resort when that can't play either.
@@ -490,9 +494,10 @@ class InnerTube:
         raise InnerTubeError(reason or 'unplayable', bot_check=_is_bot_check(status),
                              members_only=_is_members_only(status))
 
-    def _player_with_fresh_visitor(self, api, video_id, cpn, client, resp, status):
-        """Ask this client once more under a fresh visitor id when its streams are in the PO-token
-        experiment. The original response stands when no fresher one answers, so its HLS can still be used."""
+    def _player_with_fresh_visitor(self, api, video_id, cpn, client):
+        """This client's player response under a fresh visitor id, or None when neither the id nor a
+        playable response answers. The original response is kept by the caller: when this retry's media
+        probes fail, the original's HLS may still be playable."""
         kodi.log('player: %s streams are in the PO-token experiment, trying a fresh visitor' % client['key'])
         try:
             visitor = self.visitor_data(refresh=True)
@@ -500,9 +505,9 @@ class InnerTube:
             kodi.log('player: no fresh visitor (%s)' % exc)
             visitor = None
         if not visitor:
-            return resp, status
-        fresh, fresh_status = self._player_on(api, video_id, cpn, client)
-        return (fresh, fresh_status) if fresh else (resp, status)
+            return None
+        fresh, _ = self._player_on(api, video_id, cpn, client)
+        return fresh
 
     def _media_route(self, resp, client):
         """'direct' when this response's adaptive media can play, 'hls' when that media is untrusted but

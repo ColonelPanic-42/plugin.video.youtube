@@ -311,6 +311,16 @@ def test_player_uses_experiment_streams_hls_after_fresh_visitor_refresh_fails(ap
     assert client[innertube.PREFER_HLS] and client['key'] == 'visionos'
 
 
+def test_player_keeps_the_original_hls_when_the_fresh_visitors_media_is_unusable(api, monkeypatch):
+    player_hosts(monkeypatch, experimental_playable('https://media/one', 'https://media/one/master.m3u8'),
+                 experimental_playable('https://media/fresh'))
+    player_visitor_refreshes(api, monkeypatch)
+    hls_probe_requests(monkeypatch)
+    resp, client = api.player('abcdefghijk')
+    assert resp['streamingData']['hlsManifestUrl'] == 'https://media/one/master.m3u8'
+    assert client[innertube.PREFER_HLS] and client['key'] == 'visionos'
+
+
 @pytest.mark.parametrize('master, variant, segment_status', [
     (None, HLS_VARIANT, 200),          # the master playlist itself is refused
     (HLS_MASTER, None, 200),           # the variant playlist is refused
