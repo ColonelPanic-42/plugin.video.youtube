@@ -35,6 +35,34 @@ def test_first_audio_is_the_first_separate_audio_rendition():
     assert hls.first_audio(muxed, BASE) is None
 
 
+def test_preferred_audio_keeps_the_original_and_makes_addresses_absolute():
+    master = '\n'.join([
+        '#EXTM3U',
+        '#EXT-X-MEDIA:URI="ar.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="ar",NAME="Arabic - dubbed-auto",DEFAULT=NO',
+        '#EXT-X-MEDIA:URI="en.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en-US",NAME="English - original",DEFAULT=NO',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144,AUDIO="a"',
+        'video.m3u8',
+    ])
+    kept = hls.preferred_audio(master, BASE)
+    assert 'ar.m3u8' not in kept
+    assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/en.m3u8"' in kept
+    assert '\nhttps://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/video.m3u8\n' in kept
+
+
+def test_preferred_audio_follows_kodis_language_when_asked():
+    master = '\n'.join([
+        '#EXTM3U',
+        '#EXT-X-MEDIA:URI="en.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en-US",NAME="English - original"',
+        '#EXT-X-MEDIA:URI="de.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="de-DE",NAME="German - dubbed-auto"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144,AUDIO="a"',
+        'video.m3u8',
+    ])
+    kept = hls.preferred_audio(master, BASE, audio_pref='kodi', ui_lang='de')
+    assert 'de.m3u8' in kept and 'en.m3u8' not in kept
+    kept = hls.preferred_audio(master, BASE, audio_pref='kodi', ui_lang='fr')
+    assert 'en.m3u8' in kept and 'de.m3u8' not in kept
+
+
 def test_probe_segment_is_absolute_midstream_and_after_its_tags():
     playlist = '\n'.join(['#EXTM3U', '#EXT-X-TARGETDURATION:6', '#EXTINF:6.0,', 'first.ts',
                           '#EXTINF:6.0,', '#EXT-X-BYTERANGE:1000@0', 'media/middle.ts',

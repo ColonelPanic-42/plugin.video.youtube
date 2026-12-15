@@ -68,6 +68,7 @@ MENU_ENTRIES = ('quality', 'play_mode', 'from_start', 'channel', 'related', 'com
 # stream offered before they start (MPV) take 15-40 seconds over a whole manifest.
 SINGLE_VIDEO, SINGLE_AUDIO, SINGLE_SUBTITLE = 'single_video', 'single_audio', 'single_subtitle'
 ISA = 'inputstream.adaptive'
+FFMPEGDIRECT = 'inputstream.ffmpegdirect'
 RATE_TIMEOUT = 2  # seconds for the read of a format's index: playback waits on it
 DASH_MIME = 'application/dash+xml'
 HLS_MIME = 'application/vnd.apple.mpegurl'
@@ -496,17 +497,23 @@ def manifest_height_cap(max_quality):
     return max_quality if 0 < max_quality < ISA_RESOLUTIONS[-1][0] else 0
 
 
-def _stream_item(path, mime, ua, from_start=False):
-    """The ListItem inputstream.adaptive plays, with YouTube's user agent on every request. A live stream starts at
-    the live edge, or with `from_start` at the start of what YouTube keeps of it (about the last hour)."""
+def _stream_item(path, mime, ua, from_start=False, ffmpegdirect=False):
+    """The ListItem for a manifest. inputstream.adaptive carries YouTube's user agent on every request;
+    inputstream.ffmpegdirect plays the demuxed HLS whose packed-audio renditions inputstream.adaptive leaves
+    silent. A live stream starts at the live edge, or with `from_start` at the start of what YouTube keeps of
+    it (about the last hour)."""
     headers = 'User-Agent=%s' % urllib.parse.quote(ua)
     li = xbmcgui.ListItem(path=path, offscreen=True)
     li.setMimeType(mime)
     li.setContentLookup(False)
-    li.setProperty('inputstream', ISA)
-    li.setProperty(ISA + '.manifest_type', MANIFEST_TYPES[mime])
-    li.setProperty(ISA + '.manifest_headers', headers)
-    li.setProperty(ISA + '.stream_headers', headers)
+    if ffmpegdirect:
+        li.setProperty('inputstream', FFMPEGDIRECT)
+        li.setProperty(FFMPEGDIRECT + '.manifest_type', MANIFEST_TYPES[mime])
+    else:
+        li.setProperty('inputstream', ISA)
+        li.setProperty(ISA + '.manifest_type', MANIFEST_TYPES[mime])
+        li.setProperty(ISA + '.manifest_headers', headers)
+        li.setProperty(ISA + '.stream_headers', headers)
     if from_start:
         li.setProperty(ISA + '.play_timeshift_buffer', 'true')
     return li
@@ -1965,7 +1972,8 @@ class Plugin(pages.Pages):
                 path, mime = self._stream_source(video_id, resp, ua, live, prefer_hls)
         if not path:
             return None
-        li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')))
+        li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')),
+                          ffmpegdirect=prefer_hls and mime == HLS_MIME and not live)
         if not self.params.get('choose'):
             _cap_resolution(li)
             if live:
@@ -2104,7 +2112,7 @@ class Plugin(pages.Pages):
         With prefer_hls the direct media is known untrusted, so HLS comes first."""
         hls_url = resp.get('streamingData', {}).get('hlsManifestUrl')
         if prefer_hls and hls_url:
-            return _relayed(hls_url, video_id), HLS_MIME
+            return self._hls_fallback_source(video_id, hls_url, ua), HLS_MIME
         if not live:
             path = self._serve_manifest(video_id, resp, ua)
             if path:
@@ -2134,6 +2142,9 @@ class Plugin(pages.Pages):
         url = resp.get('streamingData', {}).get('hlsManifestUrl')
         if live or (prefer_hls and url):
             playlist = self._hls_playlist(url, ua)
+            if playlist and prefer_hls:
+                playlist = hls.preferred_audio(playlist, url, audio_pref=kodi.setting('audio_track') or 'original',
+                                               ui_lang=self.api.hl)
             options = hls.variants(playlist, url) if playlist else []
             if options:
                 index = _select_quality([quality_label(height, fps, bitrate=rate) for height, fps, _, rate in options])
@@ -2154,6 +2165,18 @@ class Plugin(pages.Pages):
                 if path:
                     return path, DASH_MIME
         return self._stream_source(video_id, resp, ua, live, prefer_hls)
+
+    def _hls_fallback_source(self, video_id, url, ua):
+        """Where ffmpegdirect should play fallback HLS from: a local copy with only the preferred audio
+        rendition per group when the service is up, else YouTube's master playlist itself."""
+        playlist = self._hls_playlist(url, ua)
+        if playlist:
+            playlist = hls.preferred_audio(playlist, url, audio_pref=kodi.setting('audio_track') or 'original',
+                                           ui_lang=self.api.hl)
+            path = self._serve_hls(video_id, playlist, url)
+            if path:
+                return path
+        return _relayed(url, video_id)
 
     @staticmethod
     def _hls_playlist(url, ua):

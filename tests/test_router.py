@@ -910,6 +910,35 @@ def test_play_prefers_hls_when_direct_media_is_untrusted(monkeypatch, query):
     client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
     ok, li = play(PlayerApi(resp, client=client), monkeypatch, query=query)
     assert ok and li.path == hls_url and li.mime == 'application/vnd.apple.mpegurl'
+    assert li.properties['inputstream'] == 'inputstream.ffmpegdirect'
+    assert li.properties['inputstream.ffmpegdirect.manifest_type'] == 'hls'
+    assert 'inputstream.adaptive.stream_headers' not in li.properties
+
+
+def test_play_hls_fallback_serves_only_the_preferred_audio(monkeypatch):
+    from test_mpd import FORMATS
+
+    from resources.lib.youtube import kodi
+    url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
+    master = '\n'.join([
+        '#EXTM3U',
+        '#EXT-X-MEDIA:URI="ar.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="ar",NAME="Arabic - dubbed-auto"',
+        '#EXT-X-MEDIA:URI="en.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en-US",NAME="English - original"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144,AUDIO="a"',
+        'video.m3u8',
+    ])
+    def reads(u, headers=None, **kw):
+        return 200, master.encode()
+
+    resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
+            'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
+    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
+    ok, li = play(PlayerApi(resp, client=client), monkeypatch, reads=reads)
+    assert ok and li.path == 'http://127.0.0.1:50152/hls/abcdefghijk.m3u8'
+    with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
+        served = handle.read()
+    assert 'ar.m3u8' not in served
+    assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/en.m3u8"' in served
 
 
 def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(monkeypatch):

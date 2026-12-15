@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 plugin.video.youtube
-"""A live stream's HLS master playlist cut down to one quality.
+"""HLS master playlist reading and cutting.
 
-YouTube's live variants are video only: each names a separate audio rendition (#EXT-X-MEDIA), so a
+YouTube's demuxed variants are video only: each names a separate audio rendition (#EXT-X-MEDIA), so a
 variant's own playlist can't be played on its own. Playing one quality means a master playlist that
-keeps the audio renditions and only that variant."""
+keeps an audio rendition and only that variant."""
 import re
 import urllib.parse
 
@@ -54,6 +54,50 @@ def first_audio(playlist, base_url):
         if attrs.get('TYPE') == 'AUDIO' and attrs.get('URI'):
             return urllib.parse.urljoin(base_url, attrs['URI'])
     return None
+
+
+def preferred_audio(playlist, base_url, audio_pref='original', ui_lang='en'):
+    """The master playlist with one audio rendition per group and every address absolute. YouTube can list
+    dozens of machine-dubbed renditions; ffmpeg opens every one before playback, so keeping them all is slow
+    and can start on a dub. The choice follows the audio_track setting: Kodi's language when asked and
+    offered, else the original track."""
+    lines = [line.strip() for line in playlist.splitlines()]
+    groups = {}
+    for index, line in enumerate(lines):
+        if not line.startswith('#EXT-X-MEDIA:'):
+            continue
+        attrs = _attributes(line)
+        if attrs.get('TYPE') == 'AUDIO' and attrs.get('URI'):
+            groups.setdefault(attrs.get('GROUP-ID', ''), []).append((index, attrs))
+    kept_audio = {_choose_audio(entries, audio_pref, ui_lang) for entries in groups.values()}
+    stream_uris = {uri for _, uri in _streams(lines)}
+    kept = []
+    for index, line in enumerate(lines):
+        if line.startswith('#EXT-X-MEDIA:'):
+            attrs = _attributes(line)
+            if attrs.get('TYPE') == 'AUDIO' and attrs.get('URI') and index not in kept_audio:
+                continue
+            line = _absolute_media_uri(line, base_url)
+        elif index in stream_uris:
+            line = urllib.parse.urljoin(base_url, line)
+        kept.append(line)
+    return '\n'.join(kept) + '\n'
+
+
+def _choose_audio(entries, audio_pref, ui_lang):
+    def original(entry):
+        return 'original' in entry[1].get('NAME', '').lower()
+
+    def kodi_language(entry):
+        return entry[1].get('LANGUAGE', '').split('-')[0] == ui_lang
+
+    candidates = entries
+    if audio_pref == 'kodi' and any(kodi_language(entry) for entry in entries):
+        candidates = [entry for entry in entries if kodi_language(entry)]
+    elif any(original(entry) for entry in entries):
+        candidates = [entry for entry in entries if original(entry)]
+    default = [index for index, attrs in candidates if attrs.get('DEFAULT') == 'YES']
+    return default[0] if default else candidates[0][0]
 
 
 def probe_segment(playlist, base_url):
