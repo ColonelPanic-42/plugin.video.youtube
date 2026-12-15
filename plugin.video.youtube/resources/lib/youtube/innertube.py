@@ -10,8 +10,9 @@ import json
 import random
 import string
 import time
+import urllib.parse
 
-from . import auth, http, kodi, relay, sts
+from . import auth, hls, http, kodi, relay, sts
 from .parser import text, walk_dicts
 
 API = 'https://www.youtube.com/youtubei/v1/'
@@ -29,6 +30,13 @@ SHORTS_PARAMS = 'CA8='
 # Player requests from IOS and ANDROID: 59: 1. Those clients were probed with it on 2026-11-19 and
 # returned direct, non-ciphered adaptive URLs; re-probe without it before dropping it.
 PLAYER_PARAMS = '2AMB'
+# YouTube experiment whose direct GoogleVideo URLs are refused without a PO token. YouTube assigns it
+# per visitor data, so a fresh visitor usually rolls out of it; HLS is reported to stay playable.
+PO_TOKEN_EXPERIMENT = '52227522'
+# Client annotations player() adds for the router: use HLS because the direct media is untrusted, and
+# every client's media probe failed so the signed-in TV fallback should be tried first.
+PREFER_HLS = 'prefer_hls'
+MEDIA_REFUSED = 'media_refused'
 
 TV = {
     'key': 'tv',
@@ -442,6 +450,7 @@ class InnerTube:
         api = API
         status = {}
         refused = []
+        visitor_refreshed = False
         for client in PLAYER_CLIENTS:
             resp, status = self._player_on(api, video_id, cpn, client)
             if not resp and status.get('status') == 'LOGIN_REQUIRED' and api == API:
@@ -460,19 +469,53 @@ class InnerTube:
                 # one extra request.
                 api = APPS_API
                 resp, status = self._player_on(api, video_id, cpn, client)
+            if resp and in_po_token_experiment(resp) and not visitor_refreshed:
+                visitor_refreshed = True
+                resp, status = self._player_with_fresh_visitor(api, video_id, cpn, client, resp, status)
             if resp:
-                if self._media_playable(resp, client):
+                route = self._media_route(resp, client)
+                if route:
+                    if route == 'hls':
+                        client = dict(client, **{PREFER_HLS: True})
                     return resp, client
                 refused.append((resp, client))
         if refused:
-            # A probe can be wrong for a connection reason of its own; with every client refused, keeping
-            # the first is no worse than the playback attempt made before probing.
+            # A probe can be wrong for a connection reason of its own. The router asks the signed-in TV
+            # player first; this first refusal stays as the last resort when that can't play either.
             resp, client = refused[0]
-            kodi.log('player: every media probe failed, trying %s anyway' % client['key'])
+            client = dict(client, **{MEDIA_REFUSED: True})
+            kodi.log('player: every media probe failed; %s is the last resort' % client['key'])
             return resp, client
         reason = unplayable_reason(status)
         raise InnerTubeError(reason or 'unplayable', bot_check=_is_bot_check(status),
                              members_only=_is_members_only(status))
+
+    def _player_with_fresh_visitor(self, api, video_id, cpn, client, resp, status):
+        """Ask this client once more under a fresh visitor id when its streams are in the PO-token
+        experiment. The original response stands when no fresher one answers, so its HLS can still be used."""
+        kodi.log('player: %s streams are in the PO-token experiment, trying a fresh visitor' % client['key'])
+        try:
+            visitor = self.visitor_data(refresh=True)
+        except InnerTubeError as exc:
+            kodi.log('player: no fresh visitor (%s)' % exc)
+            visitor = None
+        if not visitor:
+            return resp, status
+        fresh, fresh_status = self._player_on(api, video_id, cpn, client)
+        return (fresh, fresh_status) if fresh else (resp, status)
+
+    def _media_route(self, resp, client):
+        """'direct' when this response's adaptive media can play, 'hls' when that media is untrusted but
+        its HLS manifest and a segment answer, else None. Direct URLs in the PO-token experiment are
+        untrusted even when their opening ranges answer: later ranges are the ones googlevideo refuses."""
+        if in_po_token_experiment(resp):
+            kodi.log('player: %s direct streams carry the PO-token experiment' % client['key'])
+        elif self._media_playable(resp, client):
+            return 'direct'
+        if self._hls_playable(resp, client):
+            kodi.log('player: %s direct media is unusable, playing HLS' % client['key'])
+            return 'hls'
+        return None
 
     def _media_playable(self, resp, client):
         """Whether one mid-stream byte of this response's media comes back. YouTube can answer a player
@@ -487,13 +530,9 @@ class InnerTube:
         if target is None:
             return True
         fmt, offset = target
-        headers = {'User-Agent': client['ua'], 'Range': 'bytes=%d-%d' % (offset, offset)}
+        byte_range = 'bytes=%d-%d' % (offset, offset)
         try:
-            if relay.enabled():
-                status, _ = http.request(fmt['url'], headers=headers, method='HEAD', timeout=5,
-                                         priority=self.priority)
-            else:
-                status, _ = http.request_direct(fmt['url'], headers=headers, method='HEAD', timeout=5)
+            status, _ = self._media_request(fmt['url'], client, headers={'Range': byte_range})
         except http.HTTPError as exc:
             kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), exc.status))
             return False
@@ -501,6 +540,67 @@ class InnerTube:
             return True
         kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), status))
         return False
+
+    def _media_request(self, url, client, method='HEAD', headers=None):
+        """One short media/manifest request on the route playback will take: through the add-on's relay
+        when video is relayed, direct otherwise."""
+        request_headers = {'User-Agent': client['ua']}
+        request_headers.update(headers or {})
+        if relay.enabled():
+            return http.request(url, headers=request_headers, method=method, timeout=5, priority=self.priority)
+        return http.request_direct(url, headers=request_headers, method=method, timeout=5)
+
+    def _hls_playable(self, resp, client):
+        """Whether the response's HLS manifest and a segment of its smallest video variant (and of its
+        separate audio, when there is one) answer."""
+        url = resp.get('streamingData', {}).get('hlsManifestUrl')
+        if not url:
+            return False
+        playlist = self._hls_read(url, client)
+        if playlist is None:
+            return False
+        variants = hls.variants(playlist, url)
+        if variants:
+            media_urls = [variants[-1][2]]  # the smallest picture: enough to prove the route, cheap to ask
+            audio_url = hls.first_audio(playlist, url)
+            if audio_url and audio_url not in media_urls:
+                media_urls.append(audio_url)
+        else:
+            media_urls = [url]
+        return all(self._hls_media_playable(media_url, client) for media_url in media_urls)
+
+    def _hls_media_playable(self, url, client):
+        """Whether one HLS media playlist names a segment that answers. The probe is a HEAD request:
+        HLS plays whole segments, so either 200 or 206 is usable."""
+        playlist = self._hls_read(url, client)
+        if playlist is None:
+            return False
+        segment = hls.probe_segment(playlist, url)
+        if not segment:
+            kodi.log('player: %s HLS probe found no media segment' % client['key'])
+            return False
+        try:
+            status, _ = self._media_request(segment, client)
+        except http.HTTPError as exc:
+            kodi.log('player: %s HLS segment probe gave HTTP %s' % (client['key'], exc.status))
+            return False
+        if status in (200, 206):
+            return True
+        kodi.log('player: %s HLS segment probe gave HTTP %s' % (client['key'], status))
+        return False
+
+    def _hls_read(self, url, client):
+        """One HLS playlist as text, or None when it doesn't answer as one."""
+        try:
+            status, body = self._media_request(url, client, method=None)
+        except http.HTTPError as exc:
+            kodi.log('player: %s HLS playlist probe gave HTTP %s' % (client['key'], exc.status))
+            return None
+        playlist = body.decode('utf-8', 'replace')
+        if status == 200 and playlist.startswith('#EXTM3U'):
+            return playlist
+        kodi.log('player: %s HLS playlist probe gave HTTP %s' % (client['key'], status))
+        return None
 
     def _player_on(self, api, video_id, cpn, client):
         """One client's player request. (response, None) when it has streams Kodi can play, else
@@ -531,6 +631,23 @@ def _player_body(video_id, cpn, client):
     if client.get('params'):
         body['params'] = client['params']
     return body
+
+
+def in_po_token_experiment(resp):
+    """Whether any direct stream URL carries the experiment whose ranges googlevideo refuses without
+    a PO token. The answer is in every format's fexp, a comma-separated experiment list."""
+    formats = resp.get('streamingData', {}).get('adaptiveFormats', [])
+    return any(PO_TOKEN_EXPERIMENT in _stream_experiments(fmt.get('url')) for fmt in formats)
+
+
+def _stream_experiments(url):
+    if not url:
+        return frozenset()
+    try:
+        values = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('fexp', [])
+    except (AttributeError, TypeError, ValueError):
+        return frozenset()
+    return frozenset(experiment for value in values for experiment in value.split(','))
 
 
 def media_probe_target(formats):

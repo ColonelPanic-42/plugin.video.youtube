@@ -44,6 +44,33 @@ def variants(playlist, base_url):
     return [(height, fps, best[(height, fps)][1], best[(height, fps)][2]) for height, fps in sorted(best, reverse=True)]
 
 
+def first_audio(playlist, base_url):
+    """The absolute URL of the master playlist's first separate audio rendition, or None when the sound
+    is in the video variants' own segments."""
+    for line in (line.strip() for line in playlist.splitlines()):
+        if not line.startswith('#EXT-X-MEDIA:'):
+            continue
+        attrs = _attributes(line)
+        if attrs.get('TYPE') == 'AUDIO' and attrs.get('URI'):
+            return urllib.parse.urljoin(base_url, attrs['URI'])
+    return None
+
+
+def probe_segment(playlist, base_url):
+    """The absolute URL of a media segment about half way through the playlist, or None when it names
+    none. Enforcement that lets the opening minute play and refuses what follows is caught there; tags
+    between #EXTINF and the URI (a byte range, for instance) are part of that segment's description."""
+    lines = [line.strip() for line in playlist.splitlines()]
+    segments = []
+    for index, line in enumerate(lines):
+        if not line.startswith('#EXTINF:'):
+            continue
+        uri = next((lines[i] for i in range(index + 1, len(lines)) if lines[i] and not lines[i].startswith('#')), None)
+        if uri:
+            segments.append(urllib.parse.urljoin(base_url, uri))
+    return segments[len(segments) // 2] if segments else None
+
+
 def keep_variant(playlist, base_url, url):
     """The master playlist with `url` (a variants() url) as its only variant, every other line (the audio
     renditions above all) kept. URIs are made absolute, since the copy is served from elsewhere."""
