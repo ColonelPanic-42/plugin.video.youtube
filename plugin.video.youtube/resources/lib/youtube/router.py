@@ -1857,7 +1857,7 @@ class Plugin(pages.Pages):
         if client.get(MEDIA_REFUSED):
             # The app clients' SABR sessions can stay unprotected when their direct URLs are refused;
             # try them before the signed-in TV player, whose SABR session can ask for a PO token.
-            if self._can_play_sabr(False):
+            if self._can_play_sabr(_is_live(resp)):
                 li = self._sabr_item(video_id, resp, client)
             if li is None:
                 tv_resp, tv_player_url = self._tv_fallback(video_id)
