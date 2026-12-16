@@ -2,6 +2,7 @@
 import json
 
 import pytest
+import xbmcaddon
 import xbmcgui
 import xbmcplugin
 
@@ -59,6 +60,22 @@ def test_the_clip_route_plays_its_video_from_the_start_and_asks_to_stop_at_the_e
     plugin.clip()
     assert played == [{'id': 'Ugkx', 'incognito': '1', 'v': '5C85S-RBm_I', 't': '18025.741'}]
     assert json.loads(xbmcgui.Window(10000).getProperty(clips.END_PROPERTY)) == {'v': '5C85S-RBm_I', 'end': 18040.741}
+
+
+def test_an_external_default_player_is_given_the_clip_address(monkeypatch):
+    """yt-dlp's YouTube clip extractor carries the clip's start and end; a plain watch URL drops them."""
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'external_default', True)
+    xbmcplugin.RESOLVED.clear()
+
+    class NoApi:
+        def clip(self, clip_id):
+            raise AssertionError('the add-on resolved a clip its external player can resolve itself')
+    plugin = router.Plugin([router.BASE_URL + 'clip/', '1', '?id=UgkxI0KsdOZA'])
+    plugin.api = NoApi()
+    plugin.clip()
+    succeeded, li = xbmcplugin.RESOLVED[-1]
+    assert succeeded and li.path == 'https://www.youtube.com/clip/UgkxI0KsdOZA'
+    assert xbmcgui.Window(10000).getProperty(clips.END_PROPERTY) == ''
 
 
 def test_a_clip_that_cant_be_found_says_so(monkeypatch):

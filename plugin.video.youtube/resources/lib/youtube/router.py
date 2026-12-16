@@ -1842,6 +1842,8 @@ class Plugin(pages.Pages):
 
     def clip(self):
         """A clip (youtube.com/clip/<id>, see clips.py): its video from the clip's start, stopped at its end."""
+        if kodi.setting_bool('external_default') and not self.params.get('kodi'):
+            return self._resolve_external_url(external.clip_url(self.params['id']))
         found = self.api.clip(self.params['id'])
         if not found:
             kodi.log('no clip %s' % self.params['id'])
@@ -1967,9 +1969,13 @@ class Plugin(pages.Pages):
         return [overlay_video_item(item) for item in found if item['kind'] == 'video'], next_token
 
     def _resolve_for_external_player(self, video_id):
-        """Kodi's default player is an external one: give it the video's YouTube address to play itself.
-        Content lookup would make Kodi fetch the page first to find out what it is."""
-        li = xbmcgui.ListItem(path=external.watch_url(video_id), offscreen=True)
+        """Kodi's default player is an external one: give it the video's YouTube address to play itself."""
+        return self._resolve_external_url(external.watch_url(video_id))
+
+    def _resolve_external_url(self, url):
+        """Give Kodi's external default player a YouTube address to play itself. Content lookup would make Kodi
+        fetch the page first to find out what it is."""
+        li = xbmcgui.ListItem(path=url, offscreen=True)
         li.setContentLookup(False)
         li.setMimeType('video/mp4')
         xbmcplugin.setResolvedUrl(self.handle, True, li)
