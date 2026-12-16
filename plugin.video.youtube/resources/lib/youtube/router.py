@@ -15,6 +15,7 @@ import xbmcplugin
 from . import (
     art,
     auth,
+    clips,
     comments,
     compat,
     describe,
@@ -1022,6 +1023,7 @@ ROUTES = {
     'overlay/chat': 'overlay',
     'related': 'related',
     'play': 'play',
+    'clip': 'clip',
     'play_as': 'play_as',
     'play_playlist': 'play_playlist',
     'play_external': 'play_external',
@@ -1838,6 +1840,19 @@ class Plugin(pages.Pages):
         external default player the YouTube address)."""
         external.play_with_kodi(url_for('play', v=self.params['v'], kodi=1))
 
+    def clip(self):
+        """A clip (youtube.com/clip/<id>, see clips.py): its video from the clip's start, stopped at its end."""
+        if kodi.setting_bool('external_default') and not self.params.get('kodi'):
+            return self._resolve_external_url(external.clip_url(self.params['id']))
+        found = self.api.clip(self.params['id'])
+        if not found:
+            kodi.log('no clip %s' % self.params['id'])
+            return self._fail_resolve(kodi.string(30120))
+        video_id, start, end = found
+        clips.request_end(video_id, end)
+        self.params = dict(self.params, v=video_id, t='%.3f' % start)
+        return self.play()
+
     def play(self):
         video_id = self.params['v']
         if kodi.setting_bool('external_default') and not self.params.get('kodi'):
@@ -1884,17 +1899,18 @@ class Plugin(pages.Pages):
         if li is None:
             return self._fail_resolve(kodi.string(30120))
         path = li.getPath()
-        self._apply_details(li, parser.video_details(resp))
+        self._apply_details(li, self._play_details(video_id, resp, from_tv=player_url is not None))
         if not live:
             sponsorblock.apply(li, video_id)
         if self.params.get('t'):  # start part way in (a chapter, or a start time in the path)
             li.setProperty('StartOffset', self.params['t'])
             playback.request(video_id, self.params['t'])
-        report = kodi.setting_bool('report_history')
-        watch_later = watchlater.how(bool(self.params.get('wl')))
+        incognito = self._incognito()  # leaves the account's watch history and Watch later as they are
+        report = kodi.setting_bool('report_history') and not incognito
+        watch_later = False if incognito else watchlater.how(bool(self.params.get('wl')))
         if self.api.signed_in() and (report or rating.enabled() or watch_later):
             history.publish(video_id, path, report=report, watch_later=watch_later)
-        overlay.expect(video_id, path, live, None if live else seekpreview.board(resp))
+        overlay.expect(video_id, path, live, None if live else seekpreview.board(resp), incognito)
         xbmcplugin.setResolvedUrl(self.handle, True, li)
 
     def overlay(self):
@@ -1953,9 +1969,13 @@ class Plugin(pages.Pages):
         return [overlay_video_item(item) for item in found if item['kind'] == 'video'], next_token
 
     def _resolve_for_external_player(self, video_id):
-        """Kodi's default player is an external one: give it the video's YouTube address to play itself.
-        Content lookup would make Kodi fetch the page first to find out what it is."""
-        li = xbmcgui.ListItem(path=external.watch_url(video_id), offscreen=True)
+        """Kodi's default player is an external one: give it the video's YouTube address to play itself."""
+        return self._resolve_external_url(external.watch_url(video_id))
+
+    def _resolve_external_url(self, url):
+        """Give Kodi's external default player a YouTube address to play itself. Content lookup would make Kodi
+        fetch the page first to find out what it is."""
+        li = xbmcgui.ListItem(path=url, offscreen=True)
         li.setContentLookup(False)
         li.setMimeType('video/mp4')
         xbmcplugin.setResolvedUrl(self.handle, True, li)
@@ -2270,7 +2290,12 @@ class Plugin(pages.Pages):
         start = self.params.get('v')
         _order_videos(videos, self.params.get('order'), start)
         position = next((i for i, video in enumerate(videos) if video[0] == start), 0)
-        self._play_videos(videos, position, watch_later=playlist_id == WATCH_LATER)
+        self._play_videos(videos, position, watch_later=playlist_id == WATCH_LATER, incognito=self._incognito())
+
+    def _incognito(self):
+        """Whether this play asked to stay out of the account's watch history (incognito=true or 1, as browser
+        extensions send from a private window): nothing is reported to it, nothing taken off Watch later."""
+        return self.params.get('incognito', '').lower() in ('1', 'true')
 
     def _playlist_videos(self, playlist_id):
         """A playlist's video tiles. Mixes (RD...) have no playlist page; they come from the watch page."""
@@ -2289,9 +2314,10 @@ class Plugin(pages.Pages):
         self._play_videos((video_id, video_id, thumb) for video_id, thumb in videos)
 
     @staticmethod
-    def _play_videos(videos, position=0, watch_later=False):
+    def _play_videos(videos, position=0, watch_later=False, incognito=False):
         """Play (video_id, title, thumb) entries as Kodi's video playlist, from the one at `position`
-        (watch_later: they are Watch later's, so watched ones can be taken off it)."""
+        (watch_later: they are Watch later's, so watched ones can be taken off it; incognito: each plays as
+        incognito, see _incognito)."""
         videos = list(videos)
         playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
         playlist.clear()
@@ -2300,10 +2326,24 @@ class Plugin(pages.Pages):
             relay.set_art(li, {'thumb': thumb, 'icon': thumb})
             li.getVideoInfoTag().setTitle(title)
             li.setProperty('IsPlayable', 'true')
-            playlist.add(url_for('play', v=video_id, wl=1 if watch_later else None), li)
+            playlist.add(url_for('play', v=video_id, wl=1 if watch_later else None, incognito=1 if incognito else None),
+                         li)
         if 0 <= position < len(videos):
             playback.request_fullscreen(videos[position][0])
         xbmc.Player().play(playlist, startpos=position)
+
+    def _play_details(self, video_id, resp, from_tv=False):
+        """parser.video_details for the video being played. The signed-in TV player's response (see _tv_fallback)
+        names no title, author or description, which left the player naming the video "play" from its URL, so
+        for that one they come from the next response, as the watch page shows them."""
+        info = parser.video_details(resp)
+        if info['title'] or not from_tv:
+            return info
+        try:
+            return parser.video_details(resp, self.api.next(video_id))
+        except (InnerTubeError, http.HTTPError) as exc:
+            kodi.log('no title for %s: %s' % (video_id, exc))
+            return info
 
     def _apply_details(self, li, info):
         # Keep the description, so the video's plot in listings has it from now on.

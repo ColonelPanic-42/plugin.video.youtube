@@ -6,6 +6,7 @@ Browsing (guide, browse, search, next) uses the TVHTML5 client, the same client 
 uses, so menus and shelves match the TV app. The TVHTML5 player needs the player JavaScript to
 decipher stream URLs, so streams come from clients that return direct URLs.
 """
+import base64
 import json
 import random
 import string
@@ -400,13 +401,21 @@ class InnerTube:
 
     def resolve_channel(self, handle):
         """The channel id (UC...) a channel handle names, or None."""
+        browse_id = self._resolve_url('https://www.youtube.com/' + handle).get('browseEndpoint', {}).get('browseId')
+        return browse_id if (browse_id or '').startswith('UC') else None
+
+    def clip(self, clip_id):
+        """(video id, start seconds, end seconds) of a clip (youtube.com/clip/<id>), or None."""
+        watch = self._resolve_url('https://www.youtube.com/clip/' + clip_id).get('watchEndpoint', {})
+        times = clip_range(watch.get('params') or '')
+        return (watch['videoId'],) + times if watch.get('videoId') and times else None
+
+    def _resolve_url(self, url):
+        """The endpoint YouTube resolves one of its web addresses to ({} when it can't), signed out."""
         try:
-            resp = self._post('navigation/resolve_url', {'url': 'https://www.youtube.com/' + handle}, TV,
-                              use_auth=False)
+            return self._post('navigation/resolve_url', {'url': url}, TV, use_auth=False).get('endpoint', {})
         except InnerTubeError:
-            return None
-        browse_id = resp.get('endpoint', {}).get('browseEndpoint', {}).get('browseId') or ''
-        return browse_id if browse_id.startswith('UC') else None
+            return {}
 
     def player_tracking(self, video_id):
         """A TV player response (TV_HISTORY's) for the signed-in account. Its streams need signature
@@ -483,20 +492,23 @@ class InnerTube:
                 # one extra request.
                 api = APPS_API
                 resp, status = self._player_on(api, video_id, cpn, client)
-            candidates = [resp] if resp else []
-            if resp and in_po_token_experiment(resp) and not visitor_refreshed:
-                visitor_refreshed = True
-                fresh = self._player_with_fresh_visitor(api, video_id, cpn, client)
-                if fresh:
-                    candidates.insert(0, fresh)
-            for candidate in candidates:
-                route = self._media_route(candidate, client)
+            candidates = []
+            if resp:
+                direct = self._direct_media_state(resp, client)
+                candidates.append((resp, direct))
+                if direct in ('experiment', 'refused') and not visitor_refreshed:
+                    visitor_refreshed = True
+                    fresh = self._player_with_fresh_visitor(api, video_id, cpn, client)
+                    if fresh:
+                        candidates.insert(0, (fresh, None))
+            for candidate, direct in candidates:
+                route = self._media_route(candidate, client, direct)
                 if route:
                     if route == 'hls':
                         client = dict(client, **{PREFER_HLS: True})
                     return candidate, client
             if candidates:
-                refused.append((candidates[0], client))
+                refused.append((candidates[0][0], client))
         if refused:
             # A probe can be wrong for a connection reason of its own. The router tries SABR first;
             # this first refusal stays as the last resort when no SABR route can play either.
@@ -512,7 +524,7 @@ class InnerTube:
         """This client's player response under a fresh visitor id, or None when neither the id nor a
         playable response answers. The original response is kept by the caller: when this retry's media
         probes fail, the original's HLS may still be playable."""
-        kodi.log('player: %s streams are in the PO-token experiment, trying a fresh visitor' % client['key'])
+        kodi.log('player: %s direct media is untrusted, trying a fresh visitor' % client['key'])
         try:
             visitor = self.visitor_data(refresh=True)
         except InnerTubeError as exc:
@@ -523,42 +535,54 @@ class InnerTube:
         fresh, _ = self._player_on(api, video_id, cpn, client)
         return fresh
 
-    def _media_route(self, resp, client):
+    def _media_route(self, resp, client, direct=None):
         """'direct' when this response's adaptive media can play, 'hls' when that media is untrusted but
-        its HLS manifest and a segment answer, else None. Direct URLs in the PO-token experiment are
-        untrusted even when their opening ranges answer: later ranges are the ones googlevideo refuses."""
-        if in_po_token_experiment(resp):
+        its HLS manifest and a segment answer, else None. `direct` is the already-known _direct_media_state
+        when the caller probed it while deciding whether to refresh the visitor."""
+        if direct is None:
+            direct = self._direct_media_state(resp, client)
+        if direct == 'experiment':
             kodi.log('player: %s direct streams carry the PO-token experiment' % client['key'])
-        elif self._media_playable(resp, client):
+        elif direct == 'playable':
             return 'direct'
         if self._hls_playable(resp, client):
             kodi.log('player: %s direct media is unusable, playing HLS' % client['key'])
             return 'hls'
         return None
 
+    def _direct_media_state(self, resp, client):
+        """'playable', 'refused' (HTTP 403, for which a fresh visitor can help), 'experiment' (refused
+        without a PO token even when a probe passes), or 'unusable' for this response's direct media."""
+        if in_po_token_experiment(resp):
+            return 'experiment'
+        return self._media_probe(resp, client)
+
     def _media_playable(self, resp, client):
-        """Whether one mid-stream byte of this response's media comes back. YouTube can answer a player
-        request with direct addresses and then refuse their ranges with HTTP 403 when the connection is
-        required to prove itself (first seen against VISIONOS in #1699). ISA only discovers that after
-        playback has started, so probe before settling on a client; one byte at the audio's midpoint is
-        enough, and stands for the ranges YouTube refuses after the opening buffer. HEAD carries the
-        signed address's checks without downloading the track if the range is ignored, and only 206
-        proves the byte range itself was accepted. The probe takes the player's route: direct unless
-        video is sent through the proxy."""
+        """Whether one mid-stream byte of this response's media comes back."""
+        return self._media_probe(resp, client) == 'playable'
+
+    def _media_probe(self, resp, client):
+        """Probe one mid-stream byte of this response's media. YouTube can answer a player request with
+        direct addresses and then refuse their ranges with HTTP 403 when the connection is required to
+        prove itself (first seen against VISIONOS in #1699). ISA only discovers that after playback has
+        started, so probe before settling on a client; one byte at the audio's midpoint is enough, and
+        stands for the ranges YouTube refuses after the opening buffer. HEAD carries the signed address's
+        checks without downloading the track if the range is ignored, and only 206 proves the byte range
+        itself was accepted. The probe takes the player's route: direct unless video is sent through the proxy."""
         target = media_probe_target(resp.get('streamingData', {}).get('adaptiveFormats', []))
         if target is None:
-            return True
+            return 'playable'
         fmt, offset = target
         byte_range = 'bytes=%d-%d' % (offset, offset)
         try:
             status, _ = self._media_request(fmt['url'], client, headers={'Range': byte_range})
         except http.HTTPError as exc:
             kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), exc.status))
-            return False
+            return 'refused' if exc.status == 403 else 'unusable'
         if status == 206:
-            return True
+            return 'playable'
         kodi.log('player: %s itag %s probe gave HTTP %s' % (client['key'], fmt.get('itag'), status))
-        return False
+        return 'unusable'
 
     def _media_request(self, url, client, method='HEAD', headers=None):
         """One short media/manifest request on the route playback will take: through the add-on's relay
@@ -719,6 +743,53 @@ def selected_channel_handle(resp):
             handle = text(item.get('channelHandle'))
             return handle if handle.startswith('@') else None
     return None
+
+
+def clip_range(params):
+    """(start, end) in seconds of a clip, from the params of the watch endpoint its address resolves to: field 50
+    holds the clip, its fields 2 and 3 the start and end in milliseconds (then its id, title and description).
+    None when they aren't there."""
+    try:
+        clip = next((value for number, value in protobuf_fields(_urlsafe_b64(params)) if number == 50), None)
+        times = {number: value for number, value in protobuf_fields(clip or b'') if number in (2, 3)}
+    except (ValueError, IndexError):
+        return None
+    if not isinstance(times.get(2), int) or not isinstance(times.get(3), int) or times[3] <= times[2]:
+        return None
+    return times[2] / 1000.0, times[3] / 1000.0
+
+
+def _urlsafe_b64(value):
+    return base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+
+
+def protobuf_fields(data):
+    """(field number, value) of a protobuf message's varint and length-delimited fields, in order: an int for a
+    varint, bytes otherwise. Raises ValueError on any other wire type."""
+    at = 0
+    while at < len(data):
+        key, at = _varint(data, at)
+        number, wire = key >> 3, key & 7
+        if wire == 0:
+            value, at = _varint(data, at)
+        elif wire == 2:
+            length, at = _varint(data, at)
+            value, at = data[at:at + length], at + length
+        else:
+            raise ValueError('protobuf wire type %d' % wire)
+        yield number, value
+
+
+def _varint(data, at):
+    """(value, position after it) of the varint at `at`."""
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, at
 
 
 def new_cpn():

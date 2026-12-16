@@ -11,11 +11,16 @@ import xbmcgui
 from . import kodi
 
 WATCH_URL = 'https://www.youtube.com/watch?v=%s'
+CLIP_URL = 'https://www.youtube.com/clip/%s'
 KODI_PLAYER = 'VideoPlayer'  # Kodi's own video player
 
 
 def watch_url(video_id):
     return WATCH_URL % video_id
+
+
+def clip_url(clip_id):
+    return CLIP_URL % clip_id
 
 
 def players():

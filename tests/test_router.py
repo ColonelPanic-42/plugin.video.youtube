@@ -8,7 +8,7 @@ import xbmcaddon
 import xbmcgui
 import xbmcplugin
 
-from resources.lib.youtube import pages, parser, router
+from resources.lib.youtube import overlay, pages, parser, router
 
 
 def run(path, query=''):
@@ -985,6 +985,58 @@ def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(mo
     assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/audio/index.m3u8"' in served
 
 
+class UntitledApi(PlayerApi):
+    """The signed-in TV player's way: a response with no title, author or description."""
+    def __init__(self, resp, next_resp=None, error=None):
+        super().__init__(resp)
+        self.next_resp, self.next_error, self.nexts = next_resp, error, []
+
+    def next(self, video_id=None, **kwargs):
+        self.nexts.append(video_id)
+        if self.next_error:
+            raise self.next_error
+        return self.next_resp
+
+
+def untitled():
+    from test_mpd import FORMATS
+    return {'streamingData': {'adaptiveFormats': FORMATS},
+            'videoDetails': {'videoId': 'abcdefghijk', 'channelId': 'UCx', 'lengthSeconds': '60'}}
+
+
+def tv_play(api, monkeypatch):
+    """Play as the TV player fallback does: the app clients refuse, the TV player answers."""
+    from resources.lib.youtube.innertube import InnerTubeError
+    plugin_tv = (api.resp, 'https://www.youtube.com/s/player/x/tv-player-ias.vflset/base.js')
+    monkeypatch.setattr(router.Plugin, '_tv_fallback', lambda self, video_id: plugin_tv)
+    monkeypatch.setattr(router.Plugin, '_sabr_item', lambda self, *a, **k: xbmcgui.ListItem(path='https://g/v?sabr=1'))
+    api.error, api.resp = InnerTubeError('refused'), None
+    return play(api, monkeypatch)
+
+
+def test_play_names_a_video_the_tv_player_leaves_untitled(monkeypatch):
+    meta = {'videoMetadataRenderer': {'title': {'runs': [{'text': 'From next'}]},
+                                      'owner': {'videoOwnerRenderer': {'title': {'runs': [{'text': 'Channel'}]}}}}}
+    api = UntitledApi(untitled(), {'contents': [meta]})
+    ok, li = tv_play(api, monkeypatch)
+    assert ok and api.nexts == ['abcdefghijk']
+    assert li.label == 'From next' and li.tag.getTitle() == 'From next'
+
+
+def test_play_asks_next_only_for_the_tv_players_untitled_video(monkeypatch):
+    api = UntitledApi(untitled())
+    play(api, monkeypatch)  # another client's untitled response: as before
+    assert api.nexts == []
+
+
+def test_play_still_plays_when_next_fails(monkeypatch):
+    from resources.lib.youtube import http
+    api = UntitledApi(untitled())
+    api.next_error = http.HTTPError(500, b'', 'u')
+    ok, _li = tv_play(api, monkeypatch)
+    assert ok
+
+
 def test_play_offers_single_streams_for_external_players(monkeypatch):
     """#1670: with the single stream settings, the served manifest holds one video (within Maximum quality) and
     one audio stream; MPV reads every stream offered before it starts."""
@@ -1087,6 +1139,68 @@ def test_play_keeps_every_quality_and_caps_through_isa(monkeypatch):
     assert ok and li.properties['inputstream.adaptive.chooser_resolution_max'] == '1080p'
     with open(kodi.temp_file('abcdefghijk.mpd'), encoding='utf-8') as handle:
         assert 'height="2160"' in handle.read()
+
+
+class SignedInPlayerApi(PlayerApi):
+    def signed_in(self):
+        return True
+
+
+def published(monkeypatch, query):
+    """What a signed-in play with `query` tells the history service: {'report', 'watch_later'}."""
+    from test_mpd import FORMATS
+
+    from resources.lib.youtube import history
+    told = []
+    monkeypatch.setattr(history, 'publish', lambda video_id, path, report=True, watch_later=False: told.append(
+        {'report': report, 'watch_later': watch_later}))
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'report_history', True)
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'watch_later_remove_watched', True)
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'rate_after_playback', False)
+    resp = {'streamingData': {'adaptiveFormats': FORMATS}, 'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
+    play(SignedInPlayerApi(resp), monkeypatch, query=query)
+    return told
+
+
+def test_incognito_play_leaves_the_watch_history_and_watch_later_alone(monkeypatch):
+    """#1716: browser extensions add incognito=true from a private window, as version 7 took it."""
+    assert published(monkeypatch, '&wl=1') == [{'report': True, 'watch_later': True}]
+    for value in ('true', '1'):
+        xbmcplugin.RESOLVED.clear()
+        assert published(monkeypatch, '&wl=1&incognito=' + value) == []  # nothing to tell it
+        pending = json.loads(xbmcgui.Window(10000).getProperty(overlay.PENDING_PROPERTY))
+        assert pending.get('incognito') is True
+
+
+def test_incognito_play_still_asks_for_a_rating_when_that_is_on(monkeypatch):
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'rate_after_playback', True)
+    from test_mpd import FORMATS
+
+    from resources.lib.youtube import history
+    told = []
+    monkeypatch.setattr(history, 'publish', lambda video_id, path, report=True, watch_later=False: told.append(
+        (report, watch_later)))
+    resp = {'streamingData': {'adaptiveFormats': FORMATS}, 'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
+    play(SignedInPlayerApi(resp), monkeypatch, query='&incognito=true')
+    assert told == [(False, False)]
+
+
+def test_an_incognito_playlist_plays_each_video_incognito(monkeypatch):
+    import xbmc
+    added = []
+
+    class Recording(xbmc.PlayList):
+        def add(self, url, listitem=None):
+            added.append(url)
+    monkeypatch.setattr(xbmc, 'PlayList', Recording)
+    monkeypatch.setattr(xbmc.Player, 'play', lambda self, *args, **kwargs: None, raising=False)
+    router.Plugin._play_videos([('aaaaaaaaaaa', 'A', ''), ('bbbbbbbbbbb', 'B', '')], incognito=True)
+    assert added == [router.url_for('play', v=v, incognito=1) for v in ('aaaaaaaaaaa', 'bbbbbbbbbbb')]
+    kwargs = []
+    monkeypatch.setattr(router.Plugin, '_playlist_videos', lambda self, playlist_id: [video('aaaaaaaaaaa')])
+    monkeypatch.setattr(router.Plugin, '_play_videos', staticmethod(lambda videos, position=0, **kw: kwargs.append(kw)))
+    run('play_playlist', '?list=PLx&incognito=1').play_playlist()
+    assert kwargs == [{'watch_later': False, 'incognito': True}]
 
 
 def test_play_live_uses_hls_from_the_live_edge(monkeypatch):

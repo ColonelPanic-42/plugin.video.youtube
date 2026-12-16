@@ -213,13 +213,35 @@ def probe_requests(monkeypatch, request):
     monkeypatch.setattr(http, 'request_direct', request)
 
 
-def test_player_skips_a_client_whose_media_refuses_midstream_ranges(api, monkeypatch):
-    player_hosts(monkeypatch, ranged_playable('https://media/one'), ranged_playable('https://media/two'))
+def test_refused_media_is_retried_with_a_fresh_visitor(api, monkeypatch):
+    """2026-12-16: YouTube refused visionOS's audio for a visitor id kept two days; a fresh one read through."""
+    player_hosts(monkeypatch, ranged_playable('https://media/old'), ranged_playable('https://media/new'))
+    refreshes = player_visitor_refreshes(api, monkeypatch)
     probes = []
 
     def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
         probes.append(url)
-        if '/one/' in url:
+        if '/old/' in url:
+            raise http.HTTPError(403)
+        return 206, b''
+
+    probe_requests(monkeypatch, request)
+    resp, client = api.player('abcdefghijk')
+    assert client is innertube.PLAYER_CLIENTS[0]
+    assert resp['streamingData']['adaptiveFormats'][1]['url'] == 'https://media/new/audio'
+    assert probes == ['https://media/old/audio', 'https://media/new/audio']
+    assert refreshes.count(True) == 1
+
+
+def test_player_skips_a_client_whose_media_refuses_midstream_ranges(api, monkeypatch):
+    player_hosts(monkeypatch, ranged_playable('https://media/one'), ranged_playable('https://media/one-fresh'),
+                 ranged_playable('https://media/two'))
+    refreshes = player_visitor_refreshes(api, monkeypatch)
+    probes = []
+
+    def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
+        probes.append(url)
+        if '/one' in url:
             raise http.HTTPError(403)
         return 206, b''
 
@@ -227,7 +249,24 @@ def test_player_skips_a_client_whose_media_refuses_midstream_ranges(api, monkeyp
     resp, client = api.player('abcdefghijk')
     assert client is innertube.PLAYER_CLIENTS[1]
     assert resp['streamingData']['adaptiveFormats'][1]['url'] == 'https://media/two/audio'
-    assert probes == ['https://media/one/audio', 'https://media/two/audio']
+    assert probes == ['https://media/one/audio', 'https://media/one-fresh/audio', 'https://media/two/audio']
+    assert refreshes.count(True) == 1
+
+
+def test_non_refusal_media_probe_failures_do_not_refresh_the_visitor(api, monkeypatch):
+    player_hosts(monkeypatch, ranged_playable('https://media/one'), ranged_playable('https://media/two'))
+    refreshes = player_visitor_refreshes(api, monkeypatch)
+
+    def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
+        if '/one/' in url:
+            raise http.HTTPError(500)
+        return 206, b''
+
+    probe_requests(monkeypatch, request)
+    resp, client = api.player('abcdefghijk')
+    assert client is innertube.PLAYER_CLIENTS[1]
+    assert resp['streamingData']['adaptiveFormats'][1]['url'] == 'https://media/two/audio'
+    assert refreshes.count(True) == 0
 
 
 def test_po_token_experiment_is_read_from_encoded_fexp():
@@ -294,6 +333,7 @@ def test_player_does_not_trust_experiment_streams_even_when_their_probe_passes(a
 
 def test_player_uses_hls_when_direct_media_refuses_ranges(api, monkeypatch):
     player_hosts(monkeypatch, ranged_playable('https://media/one', 'https://media/one/master.m3u8'))
+    player_visitor_refreshes(api, monkeypatch, fail=True)
     calls = hls_probe_requests(monkeypatch)
     resp, client = api.player('abcdefghijk')
     assert client[innertube.PREFER_HLS] and client['key'] == 'visionos'
@@ -335,7 +375,9 @@ def test_hls_probe_rejects_unusable_playlists(api, monkeypatch, master, variant,
 
 
 def test_player_keeps_the_first_client_as_last_resort_when_every_media_probe_fails(api, monkeypatch):
-    player_hosts(monkeypatch, *[ranged_playable('https://media/one')] * len(innertube.PLAYER_CLIENTS))
+    # The first client's fresh-visitor retry adds one player response before the remaining clients.
+    player_hosts(monkeypatch, *[ranged_playable('https://media/one')] * (len(innertube.PLAYER_CLIENTS) + 1))
+    refreshes = player_visitor_refreshes(api, monkeypatch)
 
     def request(url, data=None, headers=None, method=None, timeout=20, priority=None):
         raise http.HTTPError(403)
@@ -345,6 +387,7 @@ def test_player_keeps_the_first_client_as_last_resort_when_every_media_probe_fai
     assert resp['streamingData']['adaptiveFormats'][1]['url'] == 'https://media/one/audio'
     assert client[innertube.MEDIA_REFUSED] and client['key'] == innertube.PLAYER_CLIENTS[0]['key']
     assert client is not innertube.PLAYER_CLIENTS[0]  # the shared client description is never mutated
+    assert refreshes.count(True) == 1
 
 
 def test_media_probe_target_chooses_the_smallest_audio_and_handles_missing_lengths():

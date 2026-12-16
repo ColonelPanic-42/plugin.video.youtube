@@ -24,7 +24,7 @@ import xbmc
 import xbmcgui
 import xbmcvfs
 
-from . import http, kodi, seekpreview
+from . import http, kodi, playback, seekpreview
 from .innertube import InnerTubeError
 
 XML = 'youtube-overlay.xml'
@@ -77,12 +77,14 @@ def playing_live():
     return bool(xbmcgui.Window(10000).getProperty(LIVE_PROPERTY))
 
 
-def expect(video_id, path, live=False, preview=None):
+def expect(video_id, path, live=False, preview=None, incognito=False):
     """From the plugin, as it hands Kodi a video's streams: name the video once it plays from `path`. `preview` is
     its storyboard for seek previews (see seekpreview.board), when it has one."""
     pending = {'v': video_id, 'path': path, 'live': live}
     if preview:
         pending['preview'] = preview
+    if incognito:
+        pending['incognito'] = True
     xbmcgui.Window(10000).setProperty(PENDING_PROPERTY, json.dumps(pending))
 
 
@@ -95,12 +97,13 @@ def _forget_playing():
 
 class NowPlaying(xbmc.Player):
     """Lives in the service; keeps VIDEO_PROPERTY naming the add-on's video while it plays, and LIVE_PROPERTY set
-    while that is a live stream. `started(video_id)` is called once a video of the add-on's plays (the service
-    reads its rating there, see rating.publish_current)."""
+    while that is a live stream. `started(video_id, incognito)` is called once a video of the add-on's plays (the
+    service reads its rating there, see rating.publish_current), and `ended(video_id)` once it plays to its end."""
 
-    def __init__(self, started=None):
+    def __init__(self, started=None, ended=None):
         xbmc.Player.__init__(self)
         self.started = started
+        self.ended = ended
 
     def onAVStarted(self):  # noqa: N802 (Kodi API)
         window = xbmcgui.Window(10000)
@@ -118,17 +121,23 @@ class NowPlaying(xbmc.Player):
             if new:
                 window.clearProperty(LIKE_PROPERTY)
                 if self.started:
-                    self.started(wanted['v'])
+                    self.started(wanted['v'], wanted.get('incognito', False))
                 if wanted.get('preview'):  # seek previews while this video plays (already followed if not new)
                     seekpreview.follow(wanted['preview'], lambda video_id=wanted['v']: playing_video() == video_id)
         else:
+            current = window.getProperty(VIDEO_PROPERTY)
+            if current and playback.playing(self, current):
+                return  # the same video's streams starting again, with nothing new expected
             _forget_playing()  # something else plays
 
     def onPlayBackStopped(self):  # noqa: N802
         _forget_playing()
 
     def onPlayBackEnded(self):  # noqa: N802
+        video_id = playing_video()
         _forget_playing()
+        if video_id and self.ended:
+            self.ended(video_id)
 
     def onPlayBackError(self):  # noqa: N802
         _forget_playing()
