@@ -322,10 +322,10 @@ class _Monitor(xbmc.Monitor):
         self.settings_changed = True
 
 
-def _video_started(video_id):
+def _video_started(video_id, incognito=False):
     """One of the add-on's videos started: show its rating to skins, and queue what auto-play plays after it."""
     rating.publish_current(video_id)
-    autoplay.queue_after(video_id)
+    autoplay.queue_after(video_id, incognito)
 
 
 def _video_ended(video_id):

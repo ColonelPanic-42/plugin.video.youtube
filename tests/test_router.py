@@ -8,7 +8,7 @@ import xbmcaddon
 import xbmcgui
 import xbmcplugin
 
-from resources.lib.youtube import pages, parser, router
+from resources.lib.youtube import overlay, pages, parser, router
 
 
 def run(path, query=''):
@@ -1168,6 +1168,8 @@ def test_incognito_play_leaves_the_watch_history_and_watch_later_alone(monkeypat
     for value in ('true', '1'):
         xbmcplugin.RESOLVED.clear()
         assert published(monkeypatch, '&wl=1&incognito=' + value) == []  # nothing to tell it
+        pending = json.loads(xbmcgui.Window(10000).getProperty(overlay.PENDING_PROPERTY))
+        assert pending.get('incognito') is True
 
 
 def test_incognito_play_still_asks_for_a_rating_when_that_is_on(monkeypatch):

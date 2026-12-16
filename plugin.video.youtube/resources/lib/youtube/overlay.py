@@ -77,12 +77,14 @@ def playing_live():
     return bool(xbmcgui.Window(10000).getProperty(LIVE_PROPERTY))
 
 
-def expect(video_id, path, live=False, preview=None):
+def expect(video_id, path, live=False, preview=None, incognito=False):
     """From the plugin, as it hands Kodi a video's streams: name the video once it plays from `path`. `preview` is
     its storyboard for seek previews (see seekpreview.board), when it has one."""
     pending = {'v': video_id, 'path': path, 'live': live}
     if preview:
         pending['preview'] = preview
+    if incognito:
+        pending['incognito'] = True
     xbmcgui.Window(10000).setProperty(PENDING_PROPERTY, json.dumps(pending))
 
 
@@ -95,8 +97,8 @@ def _forget_playing():
 
 class NowPlaying(xbmc.Player):
     """Lives in the service; keeps VIDEO_PROPERTY naming the add-on's video while it plays, and LIVE_PROPERTY set
-    while that is a live stream. `started(video_id)` is called once a video of the add-on's plays (the service
-    reads its rating there, see rating.publish_current), and `ended(video_id)` once it plays to its end."""
+    while that is a live stream. `started(video_id, incognito)` is called once a video of the add-on's plays (the
+    service reads its rating there, see rating.publish_current), and `ended(video_id)` once it plays to its end."""
 
     def __init__(self, started=None, ended=None):
         xbmc.Player.__init__(self)
@@ -119,7 +121,7 @@ class NowPlaying(xbmc.Player):
             if new:
                 window.clearProperty(LIKE_PROPERTY)
                 if self.started:
-                    self.started(wanted['v'])
+                    self.started(wanted['v'], wanted.get('incognito', False))
                 if wanted.get('preview'):  # seek previews while this video plays (already followed if not new)
                     seekpreview.follow(wanted['preview'], lambda video_id=wanted['v']: playing_video() == video_id)
         else:

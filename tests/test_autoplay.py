@@ -18,8 +18,10 @@ def watch_next(*sets):
 @pytest.fixture(autouse=True)
 def nothing_played_lately():
     del autoplay._recent[:]
+    autoplay._private.clear()
     yield
     del autoplay._recent[:]
+    autoplay._private.clear()
 
 
 def test_the_suggestions_are_youtubes_up_next_without_the_repeat_set():
@@ -94,6 +96,26 @@ def test_the_playlist_place_comes_from_kodis_player(monkeypatch):
     assert autoplay.playlist_place() == (2, 3)
     replies['Player.GetProperties'] = {'playlistid': -1, 'position': -1}  # played on its own
     assert autoplay.playlist_place() is None
+
+
+def test_an_incognito_playlist_queues_its_up_next_incognito(monkeypatch):
+    """A private playlist's autoplay chain must not start reporting the next video to the account."""
+    added = recording_playlist(monkeypatch)
+    monkeypatch.setattr(autoplay, 'playlist_place', lambda: (2, 3))
+    monkeypatch.setattr(autoplay, 'up_next', lambda video_id: ('upnextxxxxx', None))
+    autoplay.remember('playingxxxx', incognito=True)
+    autoplay._queue('playingxxxx')
+    assert added == ['plugin://plugin.video.youtube/play/?v=upnextxxxxx&incognito=1']
+
+
+def test_an_incognito_standalone_video_plays_its_up_next_incognito(monkeypatch):
+    added = recording_playlist(monkeypatch)
+    monkeypatch.setattr(xbmc.Player, 'play', lambda self, item=None, *args, **kwargs: None, raising=False)
+    monkeypatch.setattr(autoplay, 'up_next', lambda video_id: ('upnextxxxxx', None))
+    monkeypatch.setattr(autoplay.related, 'nothing_follows', lambda: True)
+    autoplay.remember('playingxxxx', incognito=True)
+    autoplay._play_when_quiet('playingxxxx')
+    assert added == ['plugin://plugin.video.youtube/play/?v=upnextxxxxx&incognito=1']
 
 
 def test_a_video_played_on_its_own_goes_on_to_its_up_next_once_nothing_follows(monkeypatch):
