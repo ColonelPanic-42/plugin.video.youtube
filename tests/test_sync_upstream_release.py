@@ -430,6 +430,17 @@ def test_existing_fork_tag_accepts_fork_only_backport_commit(monkeypatch):
     assert validated == [True]
 
 
+def test_replace_addon_version_preserves_xml_formatting():
+    xml_text = '<?xml version="1.0"?>\n<addon id="plugin.test" name="Test" version="1.0~beta1">\n  <x/>\n</addon>\n'
+
+    replaced = sync.replace_addon_version(xml_text, '1.0~beta1+cp1')
+
+    assert replaced == xml_text.replace('1.0~beta1', '1.0~beta1+cp1')
+    assert '\n  <x/>\n' in replaced
+    with pytest.raises(sync.SyncError, match='root version'):
+        sync.replace_addon_version('<addon id="plugin.test"/>', '1.0')
+
+
 def test_prepare_merge_resolves_controlled_conflicts_and_removes_upstream_workflows(monkeypatch, tmp_path):
     repo = tmp_path / 'repo'
     workflow = repo / '.github' / 'workflows'
@@ -477,6 +488,54 @@ def test_prepare_merge_resolves_controlled_conflicts_and_removes_upstream_workfl
     assert (scripts / 'package.py').read_text(encoding='utf-8') == 'fork package\n'
     assert (scripts / 'sync_upstream_release.py').read_text(encoding='utf-8') == 'base sync\n'
     assert (repo / 'content.txt').read_text(encoding='utf-8') == 'upstream\n'
+    assert sync.conflicted_paths(run) == []
+
+
+def test_prepare_merge_lets_upstream_win_only_the_addon_version(monkeypatch, tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+
+    def git(*args, check=True):
+        result = subprocess.run(('git', '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test') + args,
+                                cwd=repo, text=True, capture_output=True)
+        if check and result.returncode:
+            raise AssertionError('git %s failed: %s' % (args, result.stderr))
+        return result
+
+    def write_addon(version, adaptive, extra=''):
+        (repo / 'plugin.video.youtube').mkdir(exist_ok=True)
+        (repo / 'plugin.video.youtube' / 'addon.xml').write_text(
+            '<?xml version="1.0"?>\n'
+            '<addon id="plugin.video.youtube" name="YouTube" version="%s">\n'
+            '  <requires>\n'
+            '    <import addon="inputstream.adaptive" version="%s"/>\n'
+            '%s'
+            '  </requires>\n'
+            '</addon>\n' % (version, adaptive, extra), encoding='utf-8')
+
+    subprocess.run(('git', 'init', '-q', '-b', 'master'), cwd=repo, check=True, capture_output=True)
+    write_addon('1.0.0', '21.0.0')
+    git('add', 'plugin.video.youtube/addon.xml')
+    git('commit', '-qm', 'base upstream')
+    git('checkout', '-q', '-b', 'upstream')
+    write_addon('1.0.1', '21.0.0')
+    git('commit', '-qam', 'upstream release')
+    upstream_commit = git('rev-parse', 'HEAD').stdout.strip()
+    git('checkout', '-q', 'master')
+    write_addon('1.0.0+cp1', '20.3.14', '    <import addon="inputstream.ffmpegdirect" version="20.5.0"/>\n')
+    git('commit', '-qam', 'fork patch release')
+
+    def run(args, cwd=None):
+        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
+
+    monkeypatch.chdir(repo)
+    sync.prepare_merge(run, release('v1.0.1'), upstream_commit)
+
+    merged = (repo / 'plugin.video.youtube' / 'addon.xml').read_text(encoding='utf-8')
+    assert 'version="1.0.1"' in merged
+    assert 'inputstream.adaptive" version="20.3.14"' in merged
+    assert 'inputstream.ffmpegdirect" version="20.5.0"' in merged
+    assert '<<<<<<<' not in merged
     assert sync.conflicted_paths(run) == []
 
 

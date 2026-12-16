@@ -85,8 +85,8 @@ backfills the missing pieces; this also bootstraps the first release for the alr
 
 Upstream changes are applied as real merge commits preserving upstream parents, so the repository's ahead/behind
 relationship with upstream remains meaningful. Immediately after merging, `.github/workflows`, `.gitea`,
-`scripts/package.py` and `scripts/sync_upstream_release.py` are reset to the fork version: upstream changes to those
-automation files remain in the upstream side of the history but are not adopted in the final tree. Each merge commit
+`scripts/package.py`, `scripts/patch_release.py` and `scripts/sync_upstream_release.py` are reset to the
+fork version: upstream changes to those automation files remain in the upstream side of the history but are not adopted in the final tree. Each merge commit
 also records an `Upstream-Commit:` trailer for human traceability.
 
 Because upstream workflow-writing commits become reachable from this fork, pushing a release that contains such commits
@@ -106,6 +106,23 @@ repairs the missing release asset, including completing a draft release left by 
 compared in the normalized form GitHub stores after upload, since GitHub rewrites characters such as `~` to `.`. If
 one release in a batch fails validation, earlier releases validated in the same run are still published while the
 workflow itself fails, so the bad release remains visible for manual attention without blocking the good earlier releases.
+
+### Intermediate patch releases
+
+`Patch Release` runs after pushes to `master`. When the tree contains user changes past the latest release tag, it
+increments a fork-only `+cpN` suffix (for example `8.0.0~beta17+cp1`). Like upstream synchronization, it separates
+validation and publication: a read-only job validates the tree and reports its exact git tree hash, then a write-capable
+job recreates only that version bump, compares the tree hash, commits it, pushes `master` and the git-safe tag
+atomically, packages the exact tree and publishes a GitHub release. `+cpN` sorts after the upstream version it patches
+and before the next upstream version; the counter resets after each upstream sync. The generated release notes list
+merged pull-request titles since the previous patch or upstream release and then include the corresponding upstream
+release notes. Kodi's `<news>` metadata is intentionally not rewritten for these fork-only notes.
+
+The release commit is exactly the commit tagged for that version, and automation pushes do not recursively trigger
+another patch release. If a run fails after pushing, rerunning the workflow repairs the missing GitHub release or asset
+without incrementing the suffix; if another merge superseded that patch first, publication completes the interrupted
+patch before creating its successor so neither the release nor its changelog entry is stranded. If a run fails before
+pushing, later user commits can be batched into the same pending patch number.
 
 Operational caveats:
 
