@@ -181,6 +181,18 @@ def validated_payload(plan, head='a' * 40, tree='b' * 40):
                       separators=(',', ':'))
 
 
+def test_validate_patch_tree_hides_github_output_from_untrusted_validation(monkeypatch):
+    monkeypatch.setenv('GITHUB_OUTPUT', '/tmp/github-output')
+    visible = []
+    monkeypatch.setattr(sync, 'validate_nexus_compatibility_in_worktree', lambda: None)
+    monkeypatch.setattr(sync, 'validate', lambda run: visible.append('GITHUB_OUTPUT' not in os.environ))
+
+    patch.validate_patch_tree(lambda *args: completed())
+
+    assert visible == [True]
+    assert os.environ['GITHUB_OUTPUT'] == '/tmp/github-output'
+
+
 def test_validate_patch_release_reports_the_exact_version_bump_tree(tmp_path, monkeypatch):
     addon_xml = write_addon_xml(tmp_path, '8.0.0~beta17')
     output_path = tmp_path / 'github-output'

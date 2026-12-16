@@ -166,8 +166,14 @@ def write_patch_version(version):
 
 
 def validate_patch_tree(run):
-    sync.validate_nexus_compatibility_in_worktree()
-    sync.validate(run)
+    # Untrusted test subprocesses must not be able to forge the trusted validation output written after they finish.
+    output_path = os.environ.pop('GITHUB_OUTPUT', None)
+    try:
+        sync.validate_nexus_compatibility_in_worktree()
+        sync.validate(run)
+    finally:
+        if output_path is not None:
+            os.environ['GITHUB_OUTPUT'] = output_path
 
 
 def write_patch_validation_output(validated):
