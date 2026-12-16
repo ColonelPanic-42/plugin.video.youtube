@@ -9,6 +9,8 @@ import threading
 import xbmc
 import xbmcgui
 
+from . import playback
+
 END_PROPERTY = 'plugin.video.youtube.clip_end'
 POLL = 0.25  # seconds between readings of the time played
 
@@ -34,21 +36,13 @@ class ClipEnd(xbmc.Player):
             return
         window.clearProperty(END_PROPERTY)
         wanted = json.loads(raw)
-        if not self._is_playing(wanted['v']):
+        if not playback.playing(self, wanted['v']):
             return
         self.released = False
         self.playing = wanted
         thread = threading.Thread(target=self._watch, args=(wanted,), name='youtube-clip-end')
         thread.daemon = True
         thread.start()
-
-    def _is_playing(self, video_id):
-        """Whether this video plays now, including through inputstream.sabr's opaque GoogleVideo address."""
-        try:
-            playing = self.getPlayingFile()
-        except RuntimeError:
-            return False
-        return video_id in playing or ('v=%s' % video_id) in xbmc.getInfoLabel('Player.Filenameandpath')
 
     def onPlayBackSeek(self, time_ms, offset_ms):  # noqa: N802
         if self.playing:

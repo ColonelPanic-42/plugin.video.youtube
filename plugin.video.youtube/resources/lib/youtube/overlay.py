@@ -24,7 +24,7 @@ import xbmc
 import xbmcgui
 import xbmcvfs
 
-from . import http, kodi, seekpreview
+from . import http, kodi, playback, seekpreview
 from .innertube import InnerTubeError
 
 XML = 'youtube-overlay.xml'
@@ -125,6 +125,9 @@ class NowPlaying(xbmc.Player):
                 if wanted.get('preview'):  # seek previews while this video plays (already followed if not new)
                     seekpreview.follow(wanted['preview'], lambda video_id=wanted['v']: playing_video() == video_id)
         else:
+            current = window.getProperty(VIDEO_PROPERTY)
+            if current and playback.playing(self, current):
+                return  # the same video's streams starting again, with nothing new expected
             _forget_playing()  # something else plays
 
     def onPlayBackStopped(self):  # noqa: N802

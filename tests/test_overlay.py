@@ -78,6 +78,25 @@ def test_the_service_matches_youtubes_own_addresses_by_path():
     assert home(overlay.VIDEO_PROPERTY) == 'abcdefghijk'
 
 
+@pytest.mark.parametrize('sabr', [False, True])
+def test_streams_starting_again_keep_the_video_name(monkeypatch, sabr):
+    """A seek can restart the same streams without a new plugin resolution; ending must still reach autoplay."""
+    ended = []
+    player = overlay.NowPlaying(ended=ended.append)
+    path = ('https://rr2---sn-x.googlevideo.com/videoplayback?id=o-AHiIg312sZvE8Q&sabr=1' if sabr
+            else 'http://127.0.0.1:61152/mpd/abcdefghijk.mpd')
+    if sabr:
+        monkeypatch.setitem(xbmc.INFO_LABELS, 'Player.Filenameandpath',
+                            'plugin://plugin.video.youtube/play/?v=abcdefghijk')
+    overlay.expect('abcdefghijk', path)
+    monkeypatch.setattr(xbmc.Player, 'PLAYING', path)
+    player.onAVStarted()
+    player.onAVStarted()  # the same streams starting again, with nothing new pending
+    assert home(overlay.VIDEO_PROPERTY) == 'abcdefghijk'
+    player.onPlayBackEnded()
+    assert ended == ['abcdefghijk']
+
+
 def test_anything_else_playing_clears_the_name(monkeypatch):
     xbmcgui.Window(10000).setProperty(overlay.VIDEO_PROPERTY, 'abcdefghijk')
     monkeypatch.setattr(xbmc.Player, 'PLAYING', '/storage/videos/holiday.mkv')
