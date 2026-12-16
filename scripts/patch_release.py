@@ -9,7 +9,6 @@ tree and never runs the add-on tests. Release versions use a resetting ``+cpN`` 
 """
 
 import argparse
-import glob
 import importlib.util
 import json
 import os
@@ -171,34 +170,6 @@ def validate_patch_tree(run):
     sync.validate(run)
 
 
-def package_patch_release(run, package_dir):
-    sync.run_checked(run, ('python3', 'scripts/package.py', '--output', package_dir))
-    return package_patch_release_from_directory(package_dir)
-
-
-def package_tagged_patch_release(run, tag, package_dir):
-    """Package the exact tagged tree in a temporary worktree, without changing the release checkout."""
-    with tempfile.TemporaryDirectory() as parent:
-        worktree = os.path.join(parent, 'tree')
-        sync.run_checked(run, ('git', 'worktree', 'add', '--detach', worktree, tag))
-        try:
-            sync.run_checked(run, ('python3', 'scripts/package.py', '--output', package_dir), cwd=worktree)
-        finally:
-            result = run(('git', 'worktree', 'remove', '--force', worktree), None)
-            if result.returncode != 0:
-                detail = (result.stderr or result.stdout or '').strip()
-                raise sync.SyncError('could not remove temporary release worktree%s' %
-                                     (': ' + detail if detail else ''))
-    return package_patch_release_from_directory(package_dir)
-
-
-def package_patch_release_from_directory(package_dir):
-    archives = glob.glob(os.path.join(package_dir, 'plugin.video.youtube-*.zip'))
-    if len(archives) != 1:
-        raise sync.SyncError('expected one packaged patch zip, found %d' % len(archives))
-    return archives[0]
-
-
 def write_patch_validation_output(validated):
     output_path = os.environ.get('GITHUB_OUTPUT')
     if validated is None:
@@ -299,7 +270,7 @@ def repair_superseded_patch(run, fork_repo, upstream_repo, plan, workspace):
     repair_plan = PatchReleasePlan('publish-current', plan.base_version, previous_version, previous_tag,
                                    previous_patch_tag(plan.base_version, next_number - 1))
     print('repairing interrupted patch release %s before publishing %s' % (previous_tag, plan.tag))
-    asset = package_tagged_patch_release(run, previous_tag, os.path.join(workspace, 'repair-package'))
+    asset = sync.build_release_asset(run, previous_tag, os.path.join(workspace, 'repair-package'))
     notes, prerelease = patch_release_notes(run, repair_plan, fork_repo, upstream_repo)
     notes_path = write_notes_file(workspace, notes)
     create_or_complete_release(run, fork_repo, repair_plan, asset, notes_path, prerelease)
@@ -326,7 +297,6 @@ def publish_validated_patch_release(validated_payload, run=default_runner, fork_
         if write_tree(run) != validated.tree:
             raise sync.SyncError('recreated patch tree does not match the validated tree')
         notes, prerelease = patch_release_notes(run, validated.plan, fork_repo, upstream_repo)
-        asset = package_patch_release(run, os.path.join(workspace, 'package'))
         notes_path = write_notes_file(workspace, notes)
         if validated.action == 'bump':
             sync.run_checked(run, ('git', 'commit', '-m', 'Release patch %s' % validated.version,
@@ -338,6 +308,7 @@ def publish_validated_patch_release(validated_payload, run=default_runner, fork_
             sync.run_checked(run, ('git', 'tag', '-a', validated.tag, '-F', notes_path))
             sync.run_checked(run, ('git', 'push', 'origin',
                                    'refs/tags/%s:refs/tags/%s' % (validated.tag, validated.tag)))
+        asset = sync.build_release_asset(run, validated.tag, os.path.join(workspace, 'package'))
         create_or_complete_release(run, fork_repo, validated.plan, asset, notes_path, prerelease)
     return True
 

@@ -2,7 +2,6 @@ import importlib.util
 import json
 import os
 import subprocess
-import zipfile
 
 import pytest
 
@@ -265,7 +264,8 @@ def test_publish_validated_patch_recreates_tree_then_commits_tags_pushes_and_rel
     monkeypatch.setattr(patch, 'patch_release_notes', lambda run, plan, fork, upstream: ('notes', True))
     asset = tmp_path / 'plugin.video.youtube-8.0.0~beta17+cp1.zip'
     asset.write_bytes(b'zip')
-    monkeypatch.setattr(patch, 'package_patch_release', lambda run, output: str(asset))
+    monkeypatch.setattr(sync, 'build_release_asset',
+                        lambda run, tag, output: events.append(('package', tag)) or str(asset))
     monkeypatch.setattr(patch, 'create_or_complete_release',
                         lambda run, repo, plan, asset, notes, prerelease: events.append('github-release'))
     calls = []
@@ -277,7 +277,7 @@ def test_publish_validated_patch_recreates_tree_then_commits_tags_pushes_and_rel
     assert patch.publish_validated_patch_release(payload, runner, 'fork/repo', 'upstream/repo') is True
 
     assert 'version="8.0.0~beta17+cp1"' in addon_xml.read_text(encoding='utf-8')
-    assert events == ['ready', 'github-release']
+    assert events == ['ready', ('package', plan.tag), 'github-release']
     command_names = [call[:2] for call in calls]
     assert ('git', 'fetch') in command_names
     assert ('git', 'commit') in command_names
@@ -305,44 +305,6 @@ def test_publish_validated_patch_rejects_a_tree_or_head_mismatch(tmp_path, monke
         patch.publish_validated_patch_release(validated_payload(plan), lambda *args: completed())
 
 
-def test_package_tagged_patch_release_uses_the_exact_tagged_tree(tmp_path):
-    repo = tmp_path / 'repo'
-    scripts_dir = repo / 'scripts'
-    addon_dir = repo / 'plugin.video.youtube'
-    scripts_dir.mkdir(parents=True)
-    addon_dir.mkdir(parents=True)
-    with open(os.path.join(ROOT, 'scripts', 'package.py'), encoding='utf-8') as package_source:
-        (repo / 'scripts' / 'package.py').write_text(package_source.read(), encoding='utf-8')
-    (addon_dir / 'addon.xml').write_text(
-        '<addon id="plugin.video.youtube" version="1.0+cp1"><reuselanguageinvoker>true</reuselanguageinvoker></addon>',
-        encoding='utf-8')
-    subprocess.run(('git', 'init', '-q', '-b', 'master'), cwd=repo, check=True, capture_output=True)
-
-    def git(*args):
-        return subprocess.run(('git', '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test') + args,
-                              cwd=repo, text=True, capture_output=True, check=True)
-
-    git('add', '.')
-    git('commit', '-qm', 'patch one')
-    git('tag', 'v1.0+cp1')
-    (addon_dir / 'addon.xml').write_text(
-        '<addon id="plugin.video.youtube" version="1.0+cp2"><reuselanguageinvoker>true</reuselanguageinvoker></addon>',
-        encoding='utf-8')
-    git('commit', '-qam', 'patch two')
-
-    def runner(args, cwd=None):
-        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
-
-    output = tmp_path / 'package-output'
-    packaged = patch.package_tagged_patch_release(runner, 'v1.0+cp1', str(output))
-
-    with zipfile.ZipFile(packaged) as archive:
-        xml_text = archive.read('plugin.video.youtube/addon.xml').decode('utf-8')
-    assert 'version="1.0+cp1"' in xml_text
-    assert 'version="1.0+cp2"' not in xml_text
-    assert not (repo / '.git' / 'worktrees' / 'tree').exists()
-
-
 def test_repair_superseded_patch_completes_an_interrupted_cp1_before_cp2(tmp_path, monkeypatch):
     plan = patch.PatchReleasePlan('bump', '8.0.0~beta17', '8.0.0~beta17+cp2',
                                   'v8.0.0-beta17+cp2', 'v8.0.0-beta17+cp1')
@@ -350,7 +312,7 @@ def test_repair_superseded_patch_completes_an_interrupted_cp1_before_cp2(tmp_pat
     asset.write_bytes(b'zip')
     events = []
     monkeypatch.setattr(patch, 'release_complete', lambda run, repo, tag: False)
-    monkeypatch.setattr(patch, 'package_tagged_patch_release',
+    monkeypatch.setattr(sync, 'build_release_asset',
                         lambda run, tag, output: events.append(('package', tag)) or str(asset))
     monkeypatch.setattr(patch, 'patch_release_notes',
                         lambda run, repair_plan, fork, upstream: events.append(('notes', repair_plan.version)) or
@@ -375,7 +337,7 @@ def test_repair_superseded_patch_skips_cp1_and_complete_previous_releases(monkey
 
     cp2 = patch.PatchReleasePlan('bump', '1.0', '1.0+cp2', 'v1.0+cp2', 'v1.0+cp1')
     monkeypatch.setattr(patch, 'release_complete', lambda run, repo, tag: True)
-    monkeypatch.setattr(patch, 'package_tagged_patch_release',
+    monkeypatch.setattr(sync, 'build_release_asset',
                         lambda *_: pytest.fail('a complete previous patch must not be repackaged'))
     assert patch.repair_superseded_patch(lambda *args: completed(), 'fork', 'upstream', cp2, 'unused') is False
 
@@ -396,20 +358,9 @@ def test_patch_workflow_triggers_only_on_master_and_serializes_releases():
     assert '--publish-validated' in publish_job
     assert 'requirements-dev.txt' not in publish_job
 
+def test_patch_publication_uses_the_trusted_packager_for_tagged_trees():
+    with open(os.path.join(ROOT, 'scripts', 'patch_release.py'), encoding='utf-8') as handle:
+        source = handle.read()
 
-def test_package_patch_release_produces_one_zip(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-
-    def runner(args, cwd):
-        if tuple(args[:3]) == ('python3', 'scripts/package.py', '--output'):
-            output = args[3]
-            os.makedirs(output, exist_ok=True)
-            with zipfile.ZipFile(os.path.join(output, 'plugin.video.youtube-8.0.0-beta17+cp1.zip'), 'w') as archive:
-                archive.writestr('plugin.video.youtube/addon.xml', '<addon/>')
-            return completed()
-        raise AssertionError(args)
-
-    packaged = patch.package_patch_release(runner, str(tmp_path / 'package'))
-
-    assert os.path.basename(packaged) == 'plugin.video.youtube-8.0.0-beta17+cp1.zip'
-    assert zipfile.is_zipfile(packaged)
+    assert 'sync.build_release_asset' in source
+    assert "('python3', 'scripts/package.py'" not in source
