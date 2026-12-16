@@ -170,7 +170,9 @@ def validate_patch_tree(run):
     output_path = os.environ.pop('GITHUB_OUTPUT', None)
     try:
         sync.validate_nexus_compatibility_in_worktree()
-        sync.validate(run)
+        # The add-on checker's dependency lookup downloads every Kodi repository index without a network timeout.
+        # Patch commits already receive that check in pull-request CI; patch validation stays local and bounded.
+        sync.validate(run, sync.LOCAL_VALIDATION_COMMANDS)
     finally:
         if output_path is not None:
             os.environ['GITHUB_OUTPUT'] = output_path
