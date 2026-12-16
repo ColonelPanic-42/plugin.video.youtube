@@ -289,14 +289,25 @@ def publish_validated_patch_release(validated_payload, run=default_runner, fork_
     validated = parse_validated_patch_release(validated_payload)
     sync.ensure_ready(run, branch)
     sync.run_checked(run, ('git', 'fetch', 'origin', '+refs/tags/*:refs/tags/*'))
-    if head_commit(run) != validated.head:
-        raise sync.SyncError('master changed between patch validation and publication; manual rerun required')
-    current_plan = plan_patch_release(run, fork_repo)
-    if current_plan != validated.plan:
-        raise sync.SyncError('the patch release plan changed after validation; manual rerun required')
+    head = head_commit(run)
+    pushed_tag_commit = sync.local_tag_commit(run, validated.tag)
+    retrying_pushed_tag = validated.action == 'bump' and pushed_tag_commit == head
+    if retrying_pushed_tag:
+        # A failed-job retry reuses validation output for the pre-bump commit. The pushed release commit is valid
+        # only when its tree is exactly the validated version-bump tree; then publication can resume after the push.
+        if write_tree(run) != validated.tree:
+            raise sync.SyncError('pushed patch tag does not match the validated tree; manual review is required')
+        publish_action = 'publish-current'
+    else:
+        if head != validated.head:
+            raise sync.SyncError('master changed between patch validation and publication; manual rerun required')
+        current_plan = plan_patch_release(run, fork_repo)
+        if current_plan != validated.plan:
+            raise sync.SyncError('the patch release plan changed after validation; manual rerun required')
+        publish_action = validated.action
 
     with tempfile.TemporaryDirectory() as workspace:
-        if validated.action == 'bump':
+        if publish_action == 'bump':
             repair_superseded_patch(run, fork_repo, upstream_repo, validated.plan, workspace)
             write_patch_version(validated.version)
             sync.run_checked(run, ('git', 'add', '--', sync.ADDON_XML))
@@ -304,7 +315,7 @@ def publish_validated_patch_release(validated_payload, run=default_runner, fork_
             raise sync.SyncError('recreated patch tree does not match the validated tree')
         notes, prerelease = patch_release_notes(run, validated.plan, fork_repo, upstream_repo)
         notes_path = write_notes_file(workspace, notes)
-        if validated.action == 'bump':
+        if publish_action == 'bump':
             sync.run_checked(run, ('git', 'commit', '-m', 'Release patch %s' % validated.version,
                                    '-m', 'Patch-Base: %s' % validated.base_version))
             sync.run_checked(run, ('git', 'tag', '-a', validated.tag, '-F', notes_path))

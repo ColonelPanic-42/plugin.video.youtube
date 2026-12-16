@@ -300,6 +300,40 @@ def test_publish_validated_patch_recreates_tree_then_commits_tags_pushes_and_rel
     assert 'refs/tags/v8.0.0-beta17+cp1:refs/tags/v8.0.0-beta17+cp1' in calls[push_index]
 
 
+def test_publish_validated_patch_retries_after_the_version_bump_was_pushed(tmp_path, monkeypatch):
+    write_addon_xml(tmp_path, '8.0.0~beta17+cp1')
+    monkeypatch.chdir(tmp_path)
+    original_plan = patch.PatchReleasePlan('bump', '8.0.0~beta17', '8.0.0~beta17+cp1',
+                                           'v8.0.0-beta17+cp1', 'v8.0.0-beta17')
+    payload = validated_payload(original_plan, head='a' * 40, tree='b' * 40)
+    pushed_head = 'c' * 40
+    events = []
+    monkeypatch.setattr(sync, 'ensure_ready', lambda run, branch: events.append('ready'))
+    monkeypatch.setattr(patch, 'head_commit', lambda run: pushed_head)
+    monkeypatch.setattr(sync, 'local_tag_commit', lambda run, tag: pushed_head)
+    monkeypatch.setattr(patch, 'write_tree', lambda run: 'b' * 40)
+    monkeypatch.setattr(patch, 'plan_patch_release',
+                        lambda *_: pytest.fail('a pushed-tag retry must not compare the pre-bump plan'))
+    monkeypatch.setattr(patch, 'patch_release_notes', lambda run, plan, fork, upstream: ('notes', True))
+    asset = tmp_path / 'plugin.video.youtube-8.0.0~beta17+cp1.zip'
+    asset.write_bytes(b'zip')
+    monkeypatch.setattr(sync, 'build_release_asset',
+                        lambda run, tag, output: events.append(('package', tag)) or str(asset))
+    monkeypatch.setattr(patch, 'create_or_complete_release',
+                        lambda run, repo, plan, asset_path, notes, prerelease:
+                        events.append(('release', plan.tag, prerelease)))
+    calls = []
+
+    def runner(args, cwd):
+        calls.append(tuple(args))
+        return completed()
+
+    assert patch.publish_validated_patch_release(payload, runner, 'fork/repo', 'upstream/repo') is True
+
+    assert events == ['ready', ('package', original_plan.tag), ('release', original_plan.tag, True)]
+    assert not any(call[:2] in {('git', 'commit'), ('git', 'push')} for call in calls)
+
+
 def test_publish_validated_patch_rejects_a_tree_or_head_mismatch(tmp_path, monkeypatch):
     write_addon_xml(tmp_path, '1.0')
     monkeypatch.chdir(tmp_path)
