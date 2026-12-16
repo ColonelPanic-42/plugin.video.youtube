@@ -334,6 +334,29 @@ def test_publish_validated_patch_retries_after_the_version_bump_was_pushed(tmp_p
     assert not any(call[:2] in {('git', 'commit'), ('git', 'push')} for call in calls)
 
 
+def test_publish_retry_recomputes_metadata_controlling_notes_and_prerelease(tmp_path, monkeypatch):
+    write_addon_xml(tmp_path, '8.0.0~beta17+cp1')
+    monkeypatch.chdir(tmp_path)
+    original_plan = patch.PatchReleasePlan('bump', '8.0.0~beta17', '8.0.0~beta17+cp1',
+                                           'v8.0.0-beta17+cp1', 'v8.0.0-beta17')
+    pushed_head = 'c' * 40
+    monkeypatch.setattr(sync, 'ensure_ready', lambda run, branch: None)
+    monkeypatch.setattr(patch, 'head_commit', lambda run: pushed_head)
+    monkeypatch.setattr(sync, 'local_tag_commit', lambda run, tag: pushed_head)
+    monkeypatch.setattr(patch, 'write_tree', lambda run: 'b' * 40)
+    monkeypatch.setattr(patch, 'patch_release_notes',
+                        lambda *_: pytest.fail('forged metadata must be rejected before notes are generated'))
+
+    valid = validated_payload(original_plan, head='a' * 40, tree='b' * 40)
+    for field, value in (('base_version', '8.0.0~beta16'), ('previous_tag', 'v8.0.0-beta16'),
+                         ('tag', 'v8.0.0-beta16+cp1')):
+        forged = json.loads(valid)
+        forged[field] = value
+        with pytest.raises(sync.SyncError, match='metadata does not match'):
+            patch.publish_validated_patch_release(json.dumps(forged), lambda *args: completed(),
+                                                  'fork/repo', 'upstream/repo')
+
+
 def test_publish_validated_patch_rejects_a_tree_or_head_mismatch(tmp_path, monkeypatch):
     write_addon_xml(tmp_path, '1.0')
     monkeypatch.chdir(tmp_path)

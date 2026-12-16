@@ -293,8 +293,14 @@ def publish_validated_patch_release(validated_payload, run=default_runner, fork_
     pushed_tag_commit = sync.local_tag_commit(run, validated.tag)
     retrying_pushed_tag = validated.action == 'bump' and pushed_tag_commit == head
     if retrying_pushed_tag:
-        # A failed-job retry reuses validation output for the pre-bump commit. The pushed release commit is valid
-        # only when its tree is exactly the validated version-bump tree; then publication can resume after the push.
+        # A failed-job retry reuses validation output for the pre-bump commit. Recompute every fact the pushed
+        # tree cannot authenticate before accepting metadata that controls release notes and prerelease status.
+        base_version, patch_number = split_patch_version(validated.version)
+        expected_tag = tag_for_version(validated.version)
+        expected_previous = previous_patch_tag(base_version, patch_number)
+        if (not patch_number or validated.base_version != base_version or validated.tag != expected_tag or
+                validated.previous_tag != expected_previous):
+            raise sync.SyncError('pushed patch release metadata does not match its version; manual review is required')
         if write_tree(run) != validated.tree:
             raise sync.SyncError('pushed patch tag does not match the validated tree; manual review is required')
         publish_action = 'publish-current'
