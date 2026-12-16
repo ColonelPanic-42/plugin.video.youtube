@@ -1853,18 +1853,25 @@ class Plugin(pages.Pages):
                 return self._fail_resolve(_player_error_message(exc))
             client = TV
         refused = None
+        li = None
         if client.get(MEDIA_REFUSED):
-            tv_resp, tv_player_url = self._tv_fallback(video_id)
-            if tv_resp is not None:
-                refused = (resp, client)
-                resp, player_url = tv_resp, tv_player_url
-                client = TV
+            # The app clients' SABR sessions can stay unprotected when their direct URLs are refused;
+            # try them before the signed-in TV player, whose SABR session can ask for a PO token.
+            if self._can_play_sabr(_is_live(resp)):
+                li = self._sabr_item(video_id, resp, client)
+            if li is None:
+                tv_resp, tv_player_url = self._tv_fallback(video_id)
+                if tv_resp is not None:
+                    refused = (resp, client)
+                    resp, player_url = tv_resp, tv_player_url
+                    client = TV
         live = _is_live(resp)
         if live and client is not TV:
             resp, client = self._muxed_live(video_id, resp, client)
         # The TV player's streams play only through inputstream.sabr, whatever the SABR playback setting.
         sabr_wanted = player_url is not None or self._wants_sabr(live)
-        li = self._sabr_item(video_id, resp, client, player_url) if sabr_wanted else None
+        if li is None and sabr_wanted:
+            li = self._sabr_item(video_id, resp, client, player_url)
         if li is None and refused is not None:
             kodi.log('the TV player streams are unusable for %s; trying the refused app streams' % video_id)
             resp, client = refused
@@ -1991,8 +1998,9 @@ class Plugin(pages.Pages):
 
     def _can_play_sabr(self, live):
         """Whether inputstream.sabr can play this: a video played with its picture at every quality, with
-        inputstream.sabr installed and the service running to answer its reloads."""
-        if live or self.params.get('choose') or self._wants_audio_only(live):
+        inputstream.sabr installed and the service running to answer its reloads. It fetches media itself,
+        so it can't honour the video relay."""
+        if live or self.params.get('choose') or self._wants_audio_only(live) or relay.enabled():
             return False
         port = xbmcgui.Window(10000).getProperty(http.PORT_PROPERTY)
         return bool(port) and sabr.installed()

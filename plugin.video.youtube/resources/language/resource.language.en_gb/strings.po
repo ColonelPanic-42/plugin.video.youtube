@@ -1339,7 +1339,7 @@ msgid "Play with InputStream SABR"
 msgstr ""
 
 msgctxt "#30396"
-msgid "Play videos through the InputStream SABR add-on, which plays YouTube's own streaming (SABR) and picks the quality as it plays, within the quality, codec and audio settings above. Live streams, Audio only and Choose quality still play with InputStream Adaptive. Needs InputStream SABR installed."
+msgid "Play videos through the InputStream SABR add-on, which plays YouTube's own streaming (SABR) and picks the quality as it plays, within the quality, codec and audio settings above. Live streams, Audio only, Choose quality and video sent through the proxy still play with InputStream Adaptive. Needs InputStream SABR installed."
 msgstr ""
 
 msgctxt "#30397"

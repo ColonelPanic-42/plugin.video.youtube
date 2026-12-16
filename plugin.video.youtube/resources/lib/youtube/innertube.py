@@ -34,7 +34,7 @@ PLAYER_PARAMS = '2AMB'
 # per visitor data, so a fresh visitor usually rolls out of it; HLS is reported to stay playable.
 PO_TOKEN_EXPERIMENT = '52227522'
 # Client annotations player() adds for the router: use HLS because the direct media is untrusted, and
-# every client's media probe failed so the signed-in TV fallback should be tried first.
+# every client's media probe failed so the app client's own SABR or the signed-in TV fallback comes first.
 PREFER_HLS = 'prefer_hls'
 MEDIA_REFUSED = 'media_refused'
 
@@ -416,15 +416,29 @@ class InnerTube:
 
     def player_reload(self, video_id, client_key, token=None):
         """A fresh player response from the player client with this key, or the TV's (see player_tv), for a
-        SABR stream's reload (see sabr.py): with the server's reload token when it sent one. None for a key that
-        is neither."""
+        SABR stream's reload (see sabr.py): with the server's reload token when it sent one, trying the apps
+        API host as well when the usual one gives no SABR address. None for a key that is neither."""
         if client_key == TV['key']:
             return self.player_tv(video_id, token)[0]
         client = next((c for c in PLAYER_CLIENTS if c['key'] == client_key), None)
         if client is None:
             return None
         body = _with_reload_token(_player_body(video_id, new_cpn(), client), token)
-        return self._post('player', body, client, use_auth=False)
+        resp = None
+        error = None
+        for api in (API, APPS_API):
+            try:
+                resp = self._post('player', body, client, use_auth=False, api=api)
+            except InnerTubeError as exc:
+                error = exc
+                continue
+            if resp.get('streamingData', {}).get('serverAbrStreamingUrl'):
+                return resp
+        if resp is not None:
+            return resp
+        if error:
+            raise error
+        return resp
 
     def player_as(self, video_id, client_key):
         """(player response, client) from the one player client with this key, signed out as player() asks;
@@ -484,8 +498,8 @@ class InnerTube:
             if candidates:
                 refused.append((candidates[0], client))
         if refused:
-            # A probe can be wrong for a connection reason of its own. The router asks the signed-in TV
-            # player first; this first refusal stays as the last resort when that can't play either.
+            # A probe can be wrong for a connection reason of its own. The router tries SABR first;
+            # this first refusal stays as the last resort when no SABR route can play either.
             resp, client = refused[0]
             client = dict(client, **{MEDIA_REFUSED: True})
             kodi.log('player: every media probe failed; %s is the last resort' % client['key'])

@@ -216,14 +216,14 @@ def solves_n(monkeypatch):
     monkeypatch.setattr(sabr, 'solves_n', lambda: True)
 
 
-def play_refused(monkeypatch, api=RefusedApi):
+def play_refused(monkeypatch, api=RefusedApi, query=''):
     from resources.lib.youtube import http
 
     def offline(url, headers=None, **kwargs):
         raise http.HTTPError(0, b'', url)
     monkeypatch.setattr(http, 'request', offline)
     monkeypatch.setitem(xbmcgui._PROPERTIES, 'youtube.port', '61152')
-    plugin = router.Plugin(['plugin://plugin.video.youtube/play', '1', '?v=abcdefghijk'])
+    plugin = router.Plugin(['plugin://plugin.video.youtube/play', '1', '?v=abcdefghijk' + query])
     plugin.api = api()
     plugin.play()
     [(ok, li)] = xbmcplugin.RESOLVED
@@ -254,10 +254,56 @@ class ProbeRefusedApi(RefusedApi):
         return resp, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
 
 
-def test_media_probe_refusals_try_the_signed_in_tv_player_first(monkeypatch, sabr_on, solves_n):
+def test_media_probe_refusals_use_the_tv_player_without_app_sabr(monkeypatch, sabr_on, solves_n):
     ok, li = play_refused(monkeypatch, ProbeRefusedApi)
     assert ok and li.path == TV_SABR_URL and li.properties['inputstream'] == 'inputstream.sabr'
     assert li.properties['inputstream.sabr.player_url'] == TV_PLAYER
+
+
+class ProbeRefusedSabrApi(RefusedApi):
+    """Every app client's media probe failed, but the response still has its own SABR address."""
+
+    def player(self, video_id):
+        return RESP, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
+
+    def player_tv(self, video_id, token=None):
+        raise AssertionError('the app response has usable SABR, so the TV fallback should not run')
+
+
+def test_media_probe_refusals_try_the_apps_own_sabr_first(monkeypatch, sabr_on, solves_n):
+    """Its session can stay unprotected where the signed-in TV session asks for a PO token."""
+    xbmcaddon.SETTINGS[sabr.SETTING] = False
+    ok, li = play_refused(monkeypatch, ProbeRefusedSabrApi)
+    assert ok and li.path == SABR_URL and li.properties['inputstream'] == 'inputstream.sabr'
+    assert li.properties['inputstream.sabr.client_name'] == str(ANDROID['id'])
+    assert li.properties['inputstream.sabr.reload_url'] == 'http://127.0.0.1:61152/sabr/abcdefghijk/android'
+    assert 'inputstream.sabr.player_url' not in li.properties
+
+
+def test_media_probe_refusals_do_not_bypass_the_video_proxy(monkeypatch, sabr_on, solves_n):
+    """inputstream.sabr fetches media itself, so relayed video stays on inputstream.adaptive."""
+    monkeypatch.setattr(router.relay, 'enabled', lambda: True)
+    xbmcaddon.SETTINGS[sabr.SETTING] = False
+    ok, li = play_refused(monkeypatch, ProbeRefusedSabrApi)
+    assert ok and li.properties['inputstream'] == 'inputstream.adaptive'
+
+
+class LiveProbeRefusedSabrApi(RefusedApi):
+    """A refused live response with SABR metadata; live playback must keep its adaptive controls."""
+    tv_resp = dict(TV_RESP, videoDetails=dict(RESP['videoDetails'], isLive=True))
+
+    def player(self, video_id):
+        resp = dict(RESP,
+                    streamingData=dict(RESP['streamingData'], hlsManifestUrl='https://example.com/master.m3u8'),
+                    videoDetails=dict(RESP['videoDetails'], isLive=True))
+        return resp, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
+
+
+def test_refused_live_media_keeps_live_playback_controls(monkeypatch, sabr_on, solves_n):
+    ok, li = play_refused(monkeypatch, LiveProbeRefusedSabrApi, '&from_start=1')
+    assert ok and li.properties['inputstream'] == 'inputstream.adaptive'
+    assert li.properties['inputstream.adaptive.play_timeshift_buffer'] == 'true'
+    assert li.properties['inputstream.adaptive.stream_selection_type'] == 'fixed-res'
 
 
 def test_media_probe_refusals_remain_the_last_resort_without_the_tv_player(monkeypatch, sabr_on, solves_n):
@@ -344,3 +390,40 @@ def test_reload_asks_the_named_client_with_the_token(monkeypatch):
     assert (endpoint, key, use_auth) == ('player', 'ios', False)
     assert body['playbackContext']['reloadPlaybackContext'] == {'reloadPlaybackParams': {'token': 'T1'}}
     assert api.player_reload('abcdefghijk', 'web') is None  # only the player clients and the TV's
+
+
+def test_reload_retries_login_required_on_the_apps_api(monkeypatch):
+    calls = []
+    responses = [{'playabilityStatus': {'status': 'LOGIN_REQUIRED'}}, RESP]
+
+    def post(self, endpoint, body, client, **kwargs):
+        calls.append(kwargs.get('api'))
+        return responses.pop(0)
+    monkeypatch.setattr(innertube.InnerTube, '_post', post)
+    assert innertube.InnerTube().player_reload('abcdefghijk', 'android') is RESP
+    assert calls == [innertube.API, innertube.APPS_API]
+
+
+def test_reload_with_a_sabr_address_does_not_retry(monkeypatch):
+    calls = []
+
+    def post(self, endpoint, body, client, **kwargs):
+        calls.append(kwargs.get('api'))
+        return RESP
+    monkeypatch.setattr(innertube.InnerTube, '_post', post)
+    assert innertube.InnerTube().player_reload('abcdefghijk', 'android') is RESP
+    assert calls == [innertube.API]
+
+
+def test_reload_without_a_sabr_address_tries_the_apps_api(monkeypatch):
+    calls = []
+    direct_only = dict(RESP, streamingData={'adaptiveFormats': FORMATS},
+                       playabilityStatus={'status': 'OK'})
+    responses = [direct_only, RESP]
+
+    def post(self, endpoint, body, client, **kwargs):
+        calls.append(kwargs.get('api'))
+        return responses.pop(0)
+    monkeypatch.setattr(innertube.InnerTube, '_post', post)
+    assert innertube.InnerTube().player_reload('abcdefghijk', 'android') is RESP
+    assert calls == [innertube.API, innertube.APPS_API]
