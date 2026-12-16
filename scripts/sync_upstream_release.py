@@ -28,7 +28,8 @@ UPSTREAM_TAG_REFS = 'refs/upstream-tags'
 ADDON_XML = 'plugin.video.youtube/addon.xml'
 # These files are owned by the fork, not upstream. Resetting them after each true merge keeps upstream automation
 # changes out of the final tree while preserving trusted fork release orchestration and packaging.
-FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'scripts/package.py', 'scripts/sync_upstream_release.py')
+FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'scripts/package.py', 'scripts/patch_release.py',
+                         'scripts/sync_upstream_release.py')
 
 VALIDATION_COMMANDS = (
     # Run the add-on checker first: Python compilation and tests create __pycache__ directories that it warns about.
@@ -138,6 +139,65 @@ def addon_version_at(run, ref):
 def addon_version_in_worktree():
     with open(ADDON_XML, encoding='utf-8') as handle:
         return addon_version(handle.read())
+
+
+ADDON_VERSION_RE = re.compile(r'(<addon\b[^>]*?\bversion\s*=\s*)(["\'])(.*?)(\2)', re.DOTALL)
+ADDON_VERSION_MASK = '@ADDON_VERSION@'
+
+
+def replace_addon_version(xml_text, version):
+    """Replace the root add-on version attribute without reformatting the XML."""
+    match = ADDON_VERSION_RE.search(xml_text)
+    if match is None:
+        raise SyncError('add-on XML is missing a root version attribute')
+    return xml_text[:match.start(3)] + version + xml_text[match.end(3):]
+
+
+def merge_file_text(run, ours, base, theirs):
+    """Three-way-merge text with git merge-file, or None when real conflicts remain."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        paths = []
+        for name, contents in (('ours', ours), ('base', base), ('theirs', theirs)):
+            path = os.path.join(temp_dir, name)
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write(contents)
+            paths.append(path)
+        result = run(('git', 'merge-file', '-p', paths[0], paths[1], paths[2]), None)
+    if result.returncode == 0:
+        return result.stdout
+    if result.returncode == 1:
+        return None
+    detail = (result.stderr or result.stdout or '').strip()
+    raise SyncError('`git merge-file` failed%s' % (': ' + detail if detail else ''))
+
+
+def resolve_addon_xml_version_conflict(run):
+    """Resolve an add-on XML conflict while treating the version attribute as upstream-owned.
+
+    Patch-release commits change only that attribute on the fork side. Masking it in all three inputs lets the
+    normal three-way merge preserve independent fork changes (such as Nexus dependency requirements) before the
+    upstream release version is restored.
+    """
+    try:
+        base = run_checked(run, ('git', 'show', ':1:%s' % ADDON_XML))
+        ours = run_checked(run, ('git', 'show', ':2:%s' % ADDON_XML))
+        theirs = run_checked(run, ('git', 'show', ':3:%s' % ADDON_XML))
+    except SyncError:
+        return False
+    merged = merge_file_text(run,
+                             replace_addon_version(ours, ADDON_VERSION_MASK),
+                             replace_addon_version(base, ADDON_VERSION_MASK),
+                             replace_addon_version(theirs, ADDON_VERSION_MASK))
+    if merged is None:
+        return False
+    upstream_version = addon_version(theirs)
+    merged = replace_addon_version(merged, upstream_version)
+    if addon_version(merged) != upstream_version:
+        return False
+    with open(ADDON_XML, 'w', encoding='utf-8') as handle:
+        handle.write(merged)
+    run_checked(run, ('git', 'add', '--', ADDON_XML))
+    return True
 
 
 def github_asset_name(filename):
@@ -333,11 +393,19 @@ def prepare_merge(run, release, commit):
     result = run(('git', 'merge', '--no-ff', '--no-commit', commit), None)
     detail = (result.stderr or result.stdout or '').strip()
     conflicts = conflicted_paths(run)
+    merge_had_conflicts = bool(conflicts)
+    if ADDON_XML in conflicts:
+        try:
+            resolve_addon_xml_version_conflict(run)
+        except Exception:
+            abort_merge(run)
+            raise
+        conflicts = conflicted_paths(run)
     if conflicts and not all(is_fork_controlled(path) for path in conflicts):
         abort_merge(run)
         raise SyncError('upstream release %s did not merge cleanly; conflicts: %s' %
                         (release.tag, ', '.join(conflicts)))
-    if result.returncode != 0 and not conflicts:
+    if result.returncode != 0 and not conflicts and not merge_had_conflicts:
         abort_merge(run)
         raise SyncError('upstream release %s could not be merged%s; no release was published' %
                         (release.tag, ': ' + detail if detail else ''))
