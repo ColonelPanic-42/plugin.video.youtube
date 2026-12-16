@@ -176,6 +176,22 @@ def package_patch_release(run, package_dir):
     return package_patch_release_from_directory(package_dir)
 
 
+def package_tagged_patch_release(run, tag, package_dir):
+    """Package the exact tagged tree in a temporary worktree, without changing the release checkout."""
+    with tempfile.TemporaryDirectory() as parent:
+        worktree = os.path.join(parent, 'tree')
+        sync.run_checked(run, ('git', 'worktree', 'add', '--detach', worktree, tag))
+        try:
+            sync.run_checked(run, ('python3', 'scripts/package.py', '--output', package_dir), cwd=worktree)
+        finally:
+            result = run(('git', 'worktree', 'remove', '--force', worktree), None)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or '').strip()
+                raise sync.SyncError('could not remove temporary release worktree%s' %
+                                     (': ' + detail if detail else ''))
+    return package_patch_release_from_directory(package_dir)
+
+
 def package_patch_release_from_directory(package_dir):
     archives = glob.glob(os.path.join(package_dir, 'plugin.video.youtube-*.zip'))
     if len(archives) != 1:
@@ -267,6 +283,29 @@ def write_notes_file(workspace, notes):
     return notes_path
 
 
+def repair_superseded_patch(run, fork_repo, upstream_repo, plan, workspace):
+    """Complete an interrupted previous patch release before superseding it.
+
+    Without this, a patch whose tag was pushed but whose GitHub release upload failed would stay unavailable once
+    another user merge arrived, and the next patch notes would start from a release users could not install.
+    """
+    _, next_number = split_patch_version(plan.version)
+    if next_number <= 1:
+        return False
+    previous_version = patched_version(plan.base_version, next_number - 1)
+    previous_tag = tag_for_version(previous_version)
+    if release_complete(run, fork_repo, previous_tag):
+        return False
+    repair_plan = PatchReleasePlan('publish-current', plan.base_version, previous_version, previous_tag,
+                                   previous_patch_tag(plan.base_version, next_number - 1))
+    print('repairing interrupted patch release %s before publishing %s' % (previous_tag, plan.tag))
+    asset = package_tagged_patch_release(run, previous_tag, os.path.join(workspace, 'repair-package'))
+    notes, prerelease = patch_release_notes(run, repair_plan, fork_repo, upstream_repo)
+    notes_path = write_notes_file(workspace, notes)
+    create_or_complete_release(run, fork_repo, repair_plan, asset, notes_path, prerelease)
+    return True
+
+
 def publish_validated_patch_release(validated_payload, run=default_runner, fork_repo=FORK_REPO,
                                     upstream_repo=UPSTREAM_REPO, branch=BRANCH):
     """Publish the exact validated patch tree without executing untrusted validation code."""
@@ -281,6 +320,7 @@ def publish_validated_patch_release(validated_payload, run=default_runner, fork_
 
     with tempfile.TemporaryDirectory() as workspace:
         if validated.action == 'bump':
+            repair_superseded_patch(run, fork_repo, upstream_repo, validated.plan, workspace)
             write_patch_version(validated.version)
             sync.run_checked(run, ('git', 'add', '--', sync.ADDON_XML))
         if write_tree(run) != validated.tree:

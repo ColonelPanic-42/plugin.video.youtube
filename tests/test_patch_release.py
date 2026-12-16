@@ -288,7 +288,9 @@ def test_publish_validated_patch_recreates_tree_then_commits_tags_pushes_and_rel
     assert 'refs/tags/v8.0.0-beta17+cp1:refs/tags/v8.0.0-beta17+cp1' in calls[push_index]
 
 
-def test_publish_validated_patch_rejects_a_tree_or_head_mismatch(monkeypatch):
+def test_publish_validated_patch_rejects_a_tree_or_head_mismatch(tmp_path, monkeypatch):
+    write_addon_xml(tmp_path, '1.0')
+    monkeypatch.chdir(tmp_path)
     plan = patch.PatchReleasePlan('bump', '1.0', '1.0+cp1', 'v1.0+cp1', 'v1.0')
     monkeypatch.setattr(sync, 'ensure_ready', lambda run, branch: None)
     monkeypatch.setattr(patch, 'plan_patch_release', lambda run, repo: plan)
@@ -301,6 +303,81 @@ def test_publish_validated_patch_rejects_a_tree_or_head_mismatch(monkeypatch):
     monkeypatch.setattr(patch, 'write_tree', lambda run: 'd' * 40)
     with pytest.raises(sync.SyncError, match='does not match the validated tree'):
         patch.publish_validated_patch_release(validated_payload(plan), lambda *args: completed())
+
+
+def test_package_tagged_patch_release_uses_the_exact_tagged_tree(tmp_path):
+    repo = tmp_path / 'repo'
+    scripts_dir = repo / 'scripts'
+    addon_dir = repo / 'plugin.video.youtube'
+    scripts_dir.mkdir(parents=True)
+    addon_dir.mkdir(parents=True)
+    with open(os.path.join(ROOT, 'scripts', 'package.py'), encoding='utf-8') as package_source:
+        (repo / 'scripts' / 'package.py').write_text(package_source.read(), encoding='utf-8')
+    (addon_dir / 'addon.xml').write_text(
+        '<addon id="plugin.video.youtube" version="1.0+cp1"><reuselanguageinvoker>true</reuselanguageinvoker></addon>',
+        encoding='utf-8')
+    subprocess.run(('git', 'init', '-q', '-b', 'master'), cwd=repo, check=True, capture_output=True)
+
+    def git(*args):
+        return subprocess.run(('git', '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test') + args,
+                              cwd=repo, text=True, capture_output=True, check=True)
+
+    git('add', '.')
+    git('commit', '-qm', 'patch one')
+    git('tag', 'v1.0+cp1')
+    (addon_dir / 'addon.xml').write_text(
+        '<addon id="plugin.video.youtube" version="1.0+cp2"><reuselanguageinvoker>true</reuselanguageinvoker></addon>',
+        encoding='utf-8')
+    git('commit', '-qam', 'patch two')
+
+    def runner(args, cwd=None):
+        return subprocess.run(args, cwd=cwd or repo, text=True, capture_output=True, check=False)
+
+    output = tmp_path / 'package-output'
+    packaged = patch.package_tagged_patch_release(runner, 'v1.0+cp1', str(output))
+
+    with zipfile.ZipFile(packaged) as archive:
+        xml_text = archive.read('plugin.video.youtube/addon.xml').decode('utf-8')
+    assert 'version="1.0+cp1"' in xml_text
+    assert 'version="1.0+cp2"' not in xml_text
+    assert not (repo / '.git' / 'worktrees' / 'tree').exists()
+
+
+def test_repair_superseded_patch_completes_an_interrupted_cp1_before_cp2(tmp_path, monkeypatch):
+    plan = patch.PatchReleasePlan('bump', '8.0.0~beta17', '8.0.0~beta17+cp2',
+                                  'v8.0.0-beta17+cp2', 'v8.0.0-beta17+cp1')
+    asset = tmp_path / 'cp1.zip'
+    asset.write_bytes(b'zip')
+    events = []
+    monkeypatch.setattr(patch, 'release_complete', lambda run, repo, tag: False)
+    monkeypatch.setattr(patch, 'package_tagged_patch_release',
+                        lambda run, tag, output: events.append(('package', tag)) or str(asset))
+    monkeypatch.setattr(patch, 'patch_release_notes',
+                        lambda run, repair_plan, fork, upstream: events.append(('notes', repair_plan.version)) or
+                        ('repair notes', True))
+    monkeypatch.setattr(patch, 'create_or_complete_release',
+                        lambda run, repo, repair_plan, asset_path, notes, prerelease:
+                        events.append(('release', repair_plan.tag, os.path.basename(asset_path), prerelease)))
+
+    assert patch.repair_superseded_patch(lambda *args: completed(), 'fork/repo', 'upstream/repo', plan,
+                                         str(tmp_path)) is True
+
+    assert events == [
+        ('package', 'v8.0.0-beta17+cp1'),
+        ('notes', '8.0.0~beta17+cp1'),
+        ('release', 'v8.0.0-beta17+cp1', 'cp1.zip', True),
+    ]
+
+
+def test_repair_superseded_patch_skips_cp1_and_complete_previous_releases(monkeypatch):
+    cp1 = patch.PatchReleasePlan('bump', '1.0', '1.0+cp1', 'v1.0+cp1', 'v1.0')
+    assert patch.repair_superseded_patch(lambda *args: completed(), 'fork', 'upstream', cp1, 'unused') is False
+
+    cp2 = patch.PatchReleasePlan('bump', '1.0', '1.0+cp2', 'v1.0+cp2', 'v1.0+cp1')
+    monkeypatch.setattr(patch, 'release_complete', lambda run, repo, tag: True)
+    monkeypatch.setattr(patch, 'package_tagged_patch_release',
+                        lambda *_: pytest.fail('a complete previous patch must not be repackaged'))
+    assert patch.repair_superseded_patch(lambda *args: completed(), 'fork', 'upstream', cp2, 'unused') is False
 
 
 def test_patch_workflow_triggers_only_on_master_and_serializes_releases():

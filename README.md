@@ -120,8 +120,9 @@ release notes. Kodi's `<news>` metadata is intentionally not rewritten for these
 
 The release commit is exactly the commit tagged for that version, and automation pushes do not recursively trigger
 another patch release. If a run fails after pushing, rerunning the workflow repairs the missing GitHub release or asset
-without incrementing the suffix; if a run fails before pushing, later user commits can be batched into the same
-pending patch number.
+without incrementing the suffix; if another merge superseded that patch first, publication completes the interrupted
+patch before creating its successor so neither the release nor its changelog entry is stranded. If a run fails before
+pushing, later user commits can be batched into the same pending patch number.
 
 Operational caveats:
 
