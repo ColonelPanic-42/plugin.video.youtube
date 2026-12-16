@@ -1,10 +1,19 @@
 """Clips (youtube.com/clip/<id>, see clips.py and router.Plugin.clip)."""
 import json
 
+import pytest
 import xbmcgui
 import xbmcplugin
 
 from resources.lib.youtube import clips, http, innertube, router
+
+
+@pytest.fixture(autouse=True)
+def no_clip_end_requested():
+    xbmcgui.Window(10000).clearProperty(clips.END_PROPERTY)
+    yield
+    xbmcgui.Window(10000).clearProperty(clips.END_PROPERTY)
+
 
 # The watch endpoint's params YouTube gave for the clip in Cast Kodi's tests (15 seconds, from 5:00:25.741).
 PARAMS = ('kgO5AQokVWdreEkwS3NkT1pBLVBxM3RVanVjYWliOGIxdGJpeExNWGh6EI2azAgYpY_NCCIN4pyC77iPIHp5dzAwMCp4MTUgc2Vjb25k'
@@ -72,3 +81,25 @@ def test_playback_is_stopped_once_at_the_clips_end(monkeypatch):
     watcher.playing = wanted
     watcher._watch(wanted)
     assert stopped == [True] and watcher.playing is None
+
+
+def test_the_clip_end_follows_inputstream_sabr_playback(monkeypatch):
+    """inputstream.sabr plays an opaque GoogleVideo address; Kodi's original play URL still names the video."""
+    import xbmc
+    sabr = 'https://rr2---sn-x.googlevideo.com/videoplayback?id=o-AHiIg312sZvE8Q&sabr=1'
+    monkeypatch.setattr(xbmc.Player, 'PLAYING', sabr)
+    monkeypatch.setitem(xbmc.INFO_LABELS, 'Player.Filenameandpath',
+                        'plugin://plugin.video.youtube/play/?v=5C85S-RBm_I&t=18025.741')
+    threads = []
+
+    class Thread:
+        def __init__(self, target, args, **kwargs):
+            threads.append((target, args))
+
+        def start(self):
+            pass
+    monkeypatch.setattr(clips.threading, 'Thread', Thread)
+    clips.request_end('5C85S-RBm_I', 18040.741)
+    watcher = clips.ClipEnd()
+    watcher.onAVStarted()
+    assert watcher.playing == {'v': '5C85S-RBm_I', 'end': 18040.741} and len(threads) == 1

@@ -33,15 +33,20 @@ class ClipEnd(xbmc.Player):
             return
         window.clearProperty(END_PROPERTY)
         wanted = json.loads(raw)
-        try:
-            if wanted['v'] not in self.getPlayingFile():
-                return
-        except RuntimeError:
+        if not self._is_playing(wanted['v']):
             return
         self.playing = wanted
         thread = threading.Thread(target=self._watch, args=(wanted,), name='youtube-clip-end')
         thread.daemon = True
         thread.start()
+
+    def _is_playing(self, video_id):
+        """Whether this video plays now, including through inputstream.sabr's opaque GoogleVideo address."""
+        try:
+            playing = self.getPlayingFile()
+        except RuntimeError:
+            return False
+        return video_id in playing or ('v=%s' % video_id) in xbmc.getInfoLabel('Player.Filenameandpath')
 
     def onPlayBackStopped(self):  # noqa: N802
         self.playing = None
