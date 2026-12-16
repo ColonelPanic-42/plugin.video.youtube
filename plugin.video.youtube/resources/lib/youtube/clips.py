@@ -24,6 +24,7 @@ class ClipEnd(xbmc.Player):
     def __init__(self):
         xbmc.Player.__init__(self)
         self.playing = None
+        self.released = False  # the viewer sought past the end, taking the clip's ending away
 
     def onAVStarted(self):  # noqa: N802 (Kodi API)
         self.playing = None
@@ -35,6 +36,7 @@ class ClipEnd(xbmc.Player):
         wanted = json.loads(raw)
         if not self._is_playing(wanted['v']):
             return
+        self.released = False
         self.playing = wanted
         thread = threading.Thread(target=self._watch, args=(wanted,), name='youtube-clip-end')
         thread.daemon = True
@@ -48,11 +50,17 @@ class ClipEnd(xbmc.Player):
             return False
         return video_id in playing or ('v=%s' % video_id) in xbmc.getInfoLabel('Player.Filenameandpath')
 
+    def onPlayBackSeek(self, time_ms, offset_ms):  # noqa: N802
+        if self.playing:
+            self.released = time_ms / 1000.0 >= self.playing['end']
+
     def onPlayBackStopped(self):  # noqa: N802
         self.playing = None
+        self.released = False
 
     def onPlayBackEnded(self):  # noqa: N802
         self.playing = None
+        self.released = False
 
     def _watch(self, wanted):
         monitor = xbmc.Monitor()
@@ -64,6 +72,6 @@ class ClipEnd(xbmc.Player):
     def reached(self, end):
         """Whether playback has got to `end`."""
         try:
-            return self.getTime() >= end
+            return not self.released and self.getTime() >= end
         except RuntimeError:
             return False

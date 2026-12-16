@@ -103,3 +103,15 @@ def test_the_clip_end_follows_inputstream_sabr_playback(monkeypatch):
     watcher = clips.ClipEnd()
     watcher.onAVStarted()
     assert watcher.playing == {'v': '5C85S-RBm_I', 'end': 18040.741} and len(threads) == 1
+
+
+def test_seeking_past_the_end_releases_the_clip_until_seeked_back(monkeypatch):
+    watcher = clips.ClipEnd()
+    wanted = {'v': '5C85S-RBm_I', 'end': 18040.741}
+    watcher.playing = wanted
+    monkeypatch.setattr(watcher, 'getTime', lambda: 18041.0, raising=False)
+    assert watcher.reached(wanted['end'])  # natural playback reaching the end still stops there
+    watcher.onPlayBackSeek(18042 * 1000, 0)
+    assert not watcher.reached(wanted['end'])
+    watcher.onPlayBackSeek(18030 * 1000, 0)
+    assert watcher.reached(wanted['end'])
