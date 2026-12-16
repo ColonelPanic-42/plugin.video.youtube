@@ -96,11 +96,12 @@ def _forget_playing():
 class NowPlaying(xbmc.Player):
     """Lives in the service; keeps VIDEO_PROPERTY naming the add-on's video while it plays, and LIVE_PROPERTY set
     while that is a live stream. `started(video_id)` is called once a video of the add-on's plays (the service
-    reads its rating there, see rating.publish_current)."""
+    reads its rating there, see rating.publish_current), and `ended(video_id)` once it plays to its end."""
 
-    def __init__(self, started=None):
+    def __init__(self, started=None, ended=None):
         xbmc.Player.__init__(self)
         self.started = started
+        self.ended = ended
 
     def onAVStarted(self):  # noqa: N802 (Kodi API)
         window = xbmcgui.Window(10000)
@@ -128,7 +129,10 @@ class NowPlaying(xbmc.Player):
         _forget_playing()
 
     def onPlayBackEnded(self):  # noqa: N802
+        video_id = playing_video()
         _forget_playing()
+        if video_id and self.ended:
+            self.ended(video_id)
 
     def onPlayBackError(self):  # noqa: N802
         _forget_playing()

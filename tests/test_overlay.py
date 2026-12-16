@@ -44,6 +44,23 @@ def test_the_service_asks_for_a_videos_rating_once_as_it_starts(monkeypatch):
     assert not home(overlay.LIKE_PROPERTY)
 
 
+def test_the_service_reports_the_add_ons_video_playing_to_the_end(monkeypatch):
+    """A signed-out standalone video publishes no history claim, but autoplay still needs its natural ending."""
+    ended = []
+    player = overlay.NowPlaying(ended=ended.append)
+    overlay.expect('abcdefghijk', 'http://127.0.0.1:61152/mpd/abcdefghijk.mpd')
+    monkeypatch.setattr(xbmc.Player, 'PLAYING', 'http://127.0.0.1:61152/mpd/abcdefghijk.mpd')
+    player.onAVStarted()
+    player.onPlayBackStopped()
+    assert ended == []
+    overlay.expect('abcdefghijk', 'http://127.0.0.1:61152/mpd/abcdefghijk.mpd')
+    player.onAVStarted()
+    player.onPlayBackEnded()
+    assert ended == ['abcdefghijk'] and not home(overlay.VIDEO_PROPERTY)
+    player.onPlayBackEnded()  # nothing of the add-on's playing anymore
+    assert ended == ['abcdefghijk']
+
+
 def test_the_service_matches_youtubes_own_addresses_by_path():
     """A live stream plays from YouTube's HLS address, which doesn't name the video."""
     overlay.expect('abcdefghijk', 'https://manifest.googlevideo.com/x.m3u8')
