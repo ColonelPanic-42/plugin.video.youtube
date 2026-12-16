@@ -166,13 +166,26 @@ def test_create_or_complete_release_uploads_only_a_missing_asset(tmp_path, monke
     assert calls == [('gh', 'release', 'upload', plan.tag, str(asset), '--repo', 'fork/repo')]
 
 
-def test_publish_patch_release_commits_tags_pushes_then_creates_release(tmp_path, monkeypatch):
-    addon_dir = tmp_path / 'plugin.video.youtube'
-    addon_dir.mkdir()
+def write_addon_xml(path, version):
+    addon_dir = path / 'plugin.video.youtube'
+    addon_dir.mkdir(exist_ok=True)
     addon_xml = addon_dir / 'addon.xml'
-    addon_xml.write_text('<addon id="plugin.video.youtube" version="8.0.0~beta17" name="YouTube">\n'
+    addon_xml.write_text('<addon id="plugin.video.youtube" version="%s" name="YouTube">\n'
                          '  <extension point="xbmc.addon.metadata"><summary>Test</summary></extension>\n'
-                         '</addon>\n', encoding='utf-8')
+                         '</addon>\n' % version, encoding='utf-8')
+    return addon_xml
+
+
+def validated_payload(plan, head='a' * 40, tree='b' * 40):
+    return json.dumps(patch.ValidatedPatchRelease(plan.action, plan.base_version, plan.version, plan.tag,
+                                                  plan.previous_tag, head, tree)._asdict(),
+                      separators=(',', ':'))
+
+
+def test_validate_patch_release_reports_the_exact_version_bump_tree(tmp_path, monkeypatch):
+    addon_xml = write_addon_xml(tmp_path, '8.0.0~beta17')
+    output_path = tmp_path / 'github-output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output_path))
     monkeypatch.chdir(tmp_path)
     plan = patch.PatchReleasePlan('bump', '8.0.0~beta17', '8.0.0~beta17+cp1',
                                   'v8.0.0-beta17+cp1', 'v8.0.0-beta17')
@@ -180,6 +193,75 @@ def test_publish_patch_release_commits_tags_pushes_then_creates_release(tmp_path
     monkeypatch.setattr(sync, 'ensure_ready', lambda run, branch: events.append('ready'))
     monkeypatch.setattr(patch, 'plan_patch_release', lambda run, repo: plan)
     monkeypatch.setattr(patch, 'validate_patch_tree', lambda run: events.append('validate'))
+    monkeypatch.setattr(patch, 'head_commit', lambda run: 'a' * 40)
+    calls = []
+
+    def runner(args, cwd):
+        calls.append(tuple(args))
+        if tuple(args) == ('git', 'write-tree'):
+            return completed(stdout='b' * 40 + '\n')
+        return completed()
+
+    assert patch.validate_patch_release(runner, 'fork/repo') is True
+
+    assert 'version="8.0.0~beta17+cp1"' in addon_xml.read_text(encoding='utf-8')
+    assert events == ['ready', 'validate']
+    assert ('git', 'add', '--', sync.ADDON_XML) in calls
+    output = output_path.read_text(encoding='utf-8')
+    assert 'count=1\n' in output
+    payload_line = next(line for line in output.splitlines() if line.startswith('patch='))
+    validated = patch.parse_validated_patch_release(payload_line[len('patch='):])
+    assert validated.plan == plan
+    assert validated.head == 'a' * 40
+    assert validated.tree == 'b' * 40
+
+
+def test_validate_patch_release_is_idempotent_for_an_already_released_head(tmp_path, monkeypatch):
+    output_path = tmp_path / 'github-output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output_path))
+    monkeypatch.setattr(sync, 'ensure_ready', lambda run, branch: None)
+    monkeypatch.setattr(patch, 'plan_patch_release', lambda run, repo: None)
+    calls = []
+
+    def runner(args, cwd):
+        calls.append(tuple(args))
+        return completed()
+
+    assert patch.validate_patch_release(runner) is False
+    assert calls == [('git', 'fetch', 'origin', '+refs/tags/*:refs/tags/*')]
+    assert output_path.read_text(encoding='utf-8') == 'count=0\n'
+
+
+def test_parse_validated_patch_release_rejects_incomplete_or_unsafe_entries():
+    plan = patch.PatchReleasePlan('bump', '1.0', '1.0+cp1', 'v1.0+cp1', 'v1.0')
+    valid = json.loads(validated_payload(plan))
+    assert patch.parse_validated_patch_release(json.dumps(valid)).plan == plan
+
+    for mutation in (
+        lambda item: item.pop('tree'),
+        lambda item: item.update(action='execute'),
+        lambda item: item.update(head='z' * 40),
+        lambda item: item.update(tag='bad tag'),
+    ):
+        broken = dict(valid)
+        mutation(broken)
+        with pytest.raises(sync.SyncError, match='validated patch release'):
+            patch.parse_validated_patch_release(json.dumps(broken))
+
+
+def test_publish_validated_patch_recreates_tree_then_commits_tags_pushes_and_releases(tmp_path, monkeypatch):
+    addon_xml = write_addon_xml(tmp_path, '8.0.0~beta17')
+    monkeypatch.chdir(tmp_path)
+    plan = patch.PatchReleasePlan('bump', '8.0.0~beta17', '8.0.0~beta17+cp1',
+                                  'v8.0.0-beta17+cp1', 'v8.0.0-beta17')
+    payload = validated_payload(plan)
+    events = []
+    monkeypatch.setattr(sync, 'ensure_ready', lambda run, branch: events.append('ready'))
+    monkeypatch.setattr(patch, 'plan_patch_release', lambda run, repo: plan)
+    monkeypatch.setattr(patch, 'head_commit', lambda run: 'a' * 40)
+    monkeypatch.setattr(patch, 'write_tree', lambda run: 'b' * 40)
+    monkeypatch.setattr(patch, 'validate_patch_tree',
+                        lambda run: pytest.fail('write-capable publication must not execute validation'))
     monkeypatch.setattr(patch, 'patch_release_notes', lambda run, plan, fork, upstream: ('notes', True))
     asset = tmp_path / 'plugin.video.youtube-8.0.0~beta17+cp1.zip'
     asset.write_bytes(b'zip')
@@ -192,10 +274,10 @@ def test_publish_patch_release_commits_tags_pushes_then_creates_release(tmp_path
         calls.append(tuple(args))
         return completed()
 
-    assert patch.publish_patch_release(runner, 'fork/repo', 'upstream/repo') is True
+    assert patch.publish_validated_patch_release(payload, runner, 'fork/repo', 'upstream/repo') is True
 
     assert 'version="8.0.0~beta17+cp1"' in addon_xml.read_text(encoding='utf-8')
-    assert events == ['ready', 'validate', 'github-release']
+    assert events == ['ready', 'github-release']
     command_names = [call[:2] for call in calls]
     assert ('git', 'fetch') in command_names
     assert ('git', 'commit') in command_names
@@ -206,17 +288,19 @@ def test_publish_patch_release_commits_tags_pushes_then_creates_release(tmp_path
     assert 'refs/tags/v8.0.0-beta17+cp1:refs/tags/v8.0.0-beta17+cp1' in calls[push_index]
 
 
-def test_publish_patch_release_is_idempotent_for_an_already_released_head(monkeypatch):
+def test_publish_validated_patch_rejects_a_tree_or_head_mismatch(monkeypatch):
+    plan = patch.PatchReleasePlan('bump', '1.0', '1.0+cp1', 'v1.0+cp1', 'v1.0')
     monkeypatch.setattr(sync, 'ensure_ready', lambda run, branch: None)
-    monkeypatch.setattr(patch, 'plan_patch_release', lambda run, repo: None)
-    calls = []
+    monkeypatch.setattr(patch, 'plan_patch_release', lambda run, repo: plan)
+    monkeypatch.setattr(patch, 'head_commit', lambda run: 'c' * 40)
 
-    def runner(args, cwd):
-        calls.append(tuple(args))
-        return completed()
+    with pytest.raises(sync.SyncError, match='changed between patch validation'):
+        patch.publish_validated_patch_release(validated_payload(plan), lambda *args: completed())
 
-    assert patch.publish_patch_release(runner) is False
-    assert calls == [('git', 'fetch', 'origin', '+refs/tags/*:refs/tags/*')]
+    monkeypatch.setattr(patch, 'head_commit', lambda run: 'a' * 40)
+    monkeypatch.setattr(patch, 'write_tree', lambda run: 'd' * 40)
+    with pytest.raises(sync.SyncError, match='does not match the validated tree'):
+        patch.publish_validated_patch_release(validated_payload(plan), lambda *args: completed())
 
 
 def test_patch_workflow_triggers_only_on_master_and_serializes_releases():
@@ -227,8 +311,13 @@ def test_patch_workflow_triggers_only_on_master_and_serializes_releases():
     assert 'workflow_dispatch:' in workflow
     assert 'group: patch-release' in workflow
     assert 'cancel-in-progress: false' in workflow
-    assert 'contents: write' in workflow
-    assert 'python3 -I scripts/patch_release.py' in workflow
+    validate_job = workflow.split('  validate:', 1)[1].split('  publish:', 1)[0]
+    publish_job = workflow.split('  publish:', 1)[1]
+    assert 'contents: read' in validate_job
+    assert 'contents: write' in publish_job
+    assert '--validate-only' in validate_job
+    assert '--publish-validated' in publish_job
+    assert 'requirements-dev.txt' not in publish_job
 
 
 def test_package_patch_release_produces_one_zip(tmp_path, monkeypatch):

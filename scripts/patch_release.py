@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Publish an intermediate fork patch release for unreleased commits on master.
 
-The release version is the synchronized upstream version plus a resetting ``+cpN`` suffix. Git tags encode
-``~`` as ``-`` because git refs cannot contain tilde. Re-running the script is safe: an already-tagged tree is
-only completed when its GitHub release or asset is missing, and a release-commit push does not recurse because
-its head exactly matches the release tag.
+Validation and publication are separate because validating a merge can execute upstream test code. The read-only
+validation job may execute that code; the write-capable publish job recreates only the exact validated version-bump
+tree and never runs the add-on tests. Release versions use a resetting ``+cpN`` suffix. Git tags encode ``~`` as
+``-`` because git refs cannot contain tilde.
 """
 
 import argparse
@@ -29,6 +29,7 @@ FORK_REPO = 'ColonelPanic-42/plugin.video.youtube'
 UPSTREAM_REPO = 'anxdpanic/plugin.video.youtube'
 BRANCH = 'master'
 PATCH_VERSION_RE = re.compile(r'^(?P<base>.+)\+cp(?P<number>[1-9][0-9]*)$')
+HEX40_RE = re.compile(r'^[0-9a-f]{40}$')
 
 
 class PatchReleasePlan(NamedTuple):
@@ -37,6 +38,20 @@ class PatchReleasePlan(NamedTuple):
     version: str
     tag: str
     previous_tag: str
+
+
+class ValidatedPatchRelease(NamedTuple):
+    action: str
+    base_version: str
+    version: str
+    tag: str
+    previous_tag: str
+    head: str
+    tree: str
+
+    @property
+    def plan(self):
+        return PatchReleasePlan(self.action, self.base_version, self.version, self.tag, self.previous_tag)
 
 
 def default_runner(args, cwd=None):
@@ -72,6 +87,10 @@ def previous_patch_tag(base_version, number):
 
 def head_commit(run):
     return sync.run_checked(run, ('git', 'rev-parse', 'HEAD')).strip()
+
+
+def write_tree(run):
+    return sync.run_checked(run, ('git', 'write-tree')).strip()
 
 
 def release_complete(run, fork_repo, tag):
@@ -154,10 +173,72 @@ def validate_patch_tree(run):
 
 def package_patch_release(run, package_dir):
     sync.run_checked(run, ('python3', 'scripts/package.py', '--output', package_dir))
+    return package_patch_release_from_directory(package_dir)
+
+
+def package_patch_release_from_directory(package_dir):
     archives = glob.glob(os.path.join(package_dir, 'plugin.video.youtube-*.zip'))
     if len(archives) != 1:
         raise sync.SyncError('expected one packaged patch zip, found %d' % len(archives))
     return archives[0]
+
+
+def write_patch_validation_output(validated):
+    output_path = os.environ.get('GITHUB_OUTPUT')
+    if validated is None:
+        print('HEAD is already released; no patch release is needed')
+        if output_path:
+            with open(output_path, 'a', encoding='utf-8') as output:
+                output.write('count=0\n')
+        return
+    payload = json.dumps(validated._asdict(), separators=(',', ':'))
+    print('validated patch release: %s' % payload)
+    if output_path:
+        with open(output_path, 'a', encoding='utf-8') as output:
+            output.write('count=1\n')
+            output.write('patch=%s\n' % payload)
+
+
+def validate_patch_release(run=default_runner, fork_repo=FORK_REPO, branch=BRANCH):
+    """Validate the patch tree in a read-only job and report the exact tree to publish."""
+    sync.ensure_ready(run, branch)
+    sync.run_checked(run, ('git', 'fetch', 'origin', '+refs/tags/*:refs/tags/*'))
+    plan = plan_patch_release(run, fork_repo)
+    if plan is None:
+        write_patch_validation_output(None)
+        return False
+    print('patch release plan: %s %s (%s)' % (plan.action, plan.version, plan.tag))
+    head = head_commit(run)
+    if plan.action == 'bump':
+        write_patch_version(plan.version)
+        sync.run_checked(run, ('git', 'add', '--', sync.ADDON_XML))
+    tree = write_tree(run)
+    validate_patch_tree(run)
+    validated = ValidatedPatchRelease(plan.action, plan.base_version, plan.version, plan.tag,
+                                      plan.previous_tag, head, tree)
+    write_patch_validation_output(validated)
+    return True
+
+
+def parse_validated_patch_release(payload):
+    try:
+        raw = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise sync.SyncError('validated patch release data is invalid') from exc
+    fields = ('action', 'base_version', 'version', 'tag', 'previous_tag', 'head', 'tree')
+    if not isinstance(raw, dict) or set(raw) != set(fields):
+        raise sync.SyncError('validated patch release data contains an incomplete entry')
+    values = {name: raw[name] for name in fields}
+    if any(not isinstance(value, str) or not value for value in values.values()):
+        raise sync.SyncError('validated patch release data contains an incomplete entry')
+    if values['action'] not in {'bump', 'publish-current'}:
+        raise sync.SyncError('validated patch release action is invalid')
+    if not HEX40_RE.match(values['head']) or not HEX40_RE.match(values['tree']):
+        raise sync.SyncError('validated patch release commit or tree is invalid')
+    for name in ('base_version', 'version', 'tag', 'previous_tag'):
+        if any(character.isspace() for character in values[name]):
+            raise sync.SyncError('validated patch release %s is invalid' % name)
+    return ValidatedPatchRelease(**values)
 
 
 def create_or_complete_release(run, fork_repo, plan, asset, notes_path, prerelease):
@@ -179,38 +260,45 @@ def create_or_complete_release(run, fork_repo, plan, asset, notes_path, prerelea
         print('published existing draft patch release %s' % plan.tag)
 
 
-def publish_patch_release(run=default_runner, fork_repo=FORK_REPO, upstream_repo=UPSTREAM_REPO,
-                          branch=BRANCH, dry_run=False):
+def write_notes_file(workspace, notes):
+    notes_path = os.path.join(workspace, 'release-notes.md')
+    with open(notes_path, 'w', encoding='utf-8') as notes_file:
+        notes_file.write(notes)
+    return notes_path
+
+
+def publish_validated_patch_release(validated_payload, run=default_runner, fork_repo=FORK_REPO,
+                                    upstream_repo=UPSTREAM_REPO, branch=BRANCH):
+    """Publish the exact validated patch tree without executing untrusted validation code."""
+    validated = parse_validated_patch_release(validated_payload)
     sync.ensure_ready(run, branch)
     sync.run_checked(run, ('git', 'fetch', 'origin', '+refs/tags/*:refs/tags/*'))
-    plan = plan_patch_release(run, fork_repo)
-    if plan is None:
-        print('HEAD is already released; no patch release is needed')
-        return False
-    print('patch release plan: %s %s (%s)' % (plan.action, plan.version, plan.tag))
-    if dry_run:
-        return True
+    if head_commit(run) != validated.head:
+        raise sync.SyncError('master changed between patch validation and publication; manual rerun required')
+    current_plan = plan_patch_release(run, fork_repo)
+    if current_plan != validated.plan:
+        raise sync.SyncError('the patch release plan changed after validation; manual rerun required')
 
-    if plan.action == 'bump':
-        write_patch_version(plan.version)
-    validate_patch_tree(run)
-    notes, prerelease = patch_release_notes(run, plan, fork_repo, upstream_repo)
     with tempfile.TemporaryDirectory() as workspace:
-        asset = package_patch_release(run, os.path.join(workspace, 'package'))
-        notes_path = os.path.join(workspace, 'release-notes.md')
-        with open(notes_path, 'w', encoding='utf-8') as notes_file:
-            notes_file.write(notes)
-        if plan.action == 'bump':
+        if validated.action == 'bump':
+            write_patch_version(validated.version)
             sync.run_checked(run, ('git', 'add', '--', sync.ADDON_XML))
-            sync.run_checked(run, ('git', 'commit', '-m', 'Release patch %s' % plan.version,
-                                   '-m', 'Patch-Base: %s' % plan.base_version))
-            sync.run_checked(run, ('git', 'tag', '-a', plan.tag, '-F', notes_path))
+        if write_tree(run) != validated.tree:
+            raise sync.SyncError('recreated patch tree does not match the validated tree')
+        notes, prerelease = patch_release_notes(run, validated.plan, fork_repo, upstream_repo)
+        asset = package_patch_release(run, os.path.join(workspace, 'package'))
+        notes_path = write_notes_file(workspace, notes)
+        if validated.action == 'bump':
+            sync.run_checked(run, ('git', 'commit', '-m', 'Release patch %s' % validated.version,
+                                   '-m', 'Patch-Base: %s' % validated.base_version))
+            sync.run_checked(run, ('git', 'tag', '-a', validated.tag, '-F', notes_path))
             sync.run_checked(run, ('git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/%s' % branch,
-                                   'refs/tags/%s:refs/tags/%s' % (plan.tag, plan.tag)))
-        elif not sync.local_tag_commit(run, plan.tag):
-            sync.run_checked(run, ('git', 'tag', '-a', plan.tag, '-F', notes_path))
-            sync.run_checked(run, ('git', 'push', 'origin', 'refs/tags/%s:refs/tags/%s' % (plan.tag, plan.tag)))
-        create_or_complete_release(run, fork_repo, plan, asset, notes_path, prerelease)
+                                   'refs/tags/%s:refs/tags/%s' % (validated.tag, validated.tag)))
+        elif not sync.local_tag_commit(run, validated.tag):
+            sync.run_checked(run, ('git', 'tag', '-a', validated.tag, '-F', notes_path))
+            sync.run_checked(run, ('git', 'push', 'origin',
+                                   'refs/tags/%s:refs/tags/%s' % (validated.tag, validated.tag)))
+        create_or_complete_release(run, fork_repo, validated.plan, asset, notes_path, prerelease)
     return True
 
 
@@ -219,11 +307,18 @@ def main(argv=None):
     parser.add_argument('--fork-repo', default=FORK_REPO)
     parser.add_argument('--upstream-repo', default=UPSTREAM_REPO)
     parser.add_argument('--branch', default=BRANCH)
-    parser.add_argument('--dry-run', action='store_true')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--validate-only', action='store_true',
+                      help='validate in a read-only job and report the exact patch tree')
+    mode.add_argument('--publish-validated',
+                      help='JSON metadata from --validate-only to publish without executing validation code')
     args = parser.parse_args(argv)
     try:
-        publish_patch_release(fork_repo=args.fork_repo, upstream_repo=args.upstream_repo,
-                              branch=args.branch, dry_run=args.dry_run)
+        if args.validate_only:
+            validate_patch_release(fork_repo=args.fork_repo, branch=args.branch)
+        else:
+            publish_validated_patch_release(args.publish_validated, fork_repo=args.fork_repo,
+                                            upstream_repo=args.upstream_repo, branch=args.branch)
     except sync.SyncError as exc:
         print('error: %s' % exc, file=sys.stderr)
         return 1
