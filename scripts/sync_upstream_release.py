@@ -31,13 +31,15 @@ ADDON_XML = 'plugin.video.youtube/addon.xml'
 FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'scripts/package.py', 'scripts/patch_release.py',
                          'scripts/sync_upstream_release.py')
 
-VALIDATION_COMMANDS = (
-    # Run the add-on checker first: Python compilation and tests create __pycache__ directories that it warns about.
-    ('python3', '-m', 'kodi_addon_checker', '--branch', 'nexus', 'plugin.video.youtube'),
+ADDON_CHECKER_COMMAND = (
+    'python3', '-m', 'kodi_addon_checker', '--branch', 'nexus', 'plugin.video.youtube')
+LOCAL_VALIDATION_COMMANDS = (
     ('python3', '-m', 'compileall', '-q', 'plugin.video.youtube'),
     ('python3', '-m', 'ruff', 'check', '.'),
     ('python3', '-m', 'pytest', '-q'),
 )
+# Run the add-on checker first: Python compilation and tests create __pycache__ directories that it warns about.
+VALIDATION_COMMANDS = (ADDON_CHECKER_COMMAND,) + LOCAL_VALIDATION_COMMANDS
 
 # Captured before any upstream merge. Publishing executes this trusted fork copy, never a possibly-updated upstream
 # scripts/package.py from the merged tree.
@@ -295,8 +297,9 @@ def upstream_releases(run, upstream_repo):
     return parse_releases(payload)
 
 
-def validate(run):
-    for command in VALIDATION_COMMANDS:
+def validate(run, commands=VALIDATION_COMMANDS):
+    for command in commands:
+        print('validating: %s' % ' '.join(command), flush=True)
         run_checked(run, command)
 
 

@@ -111,12 +111,15 @@ workflow itself fails, so the bad release remains visible for manual attention w
 
 `Patch Release` runs after pushes to `master`. When the tree contains user changes past the latest release tag, it
 increments a fork-only `+cpN` suffix (for example `8.0.0~beta17+cp1`). Like upstream synchronization, it separates
-validation and publication: a read-only job validates the tree and reports its exact git tree hash, then a write-capable
-job recreates only that version bump, compares the tree hash, commits it, pushes `master` and the git-safe tag
+validation and publication: a read-only job validates the tree with compilation, lint and unit tests and reports its
+exact git tree hash, then a write-capable job recreates only that version bump, compares the tree hash, commits it, pushes `master` and the git-safe tag
 atomically, packages the exact tree and publishes a GitHub release. `+cpN` sorts after the upstream version it patches
 and before the next upstream version; the counter resets after each upstream sync. The generated release notes list
 merged pull-request titles since the previous patch or upstream release and then include the corresponding upstream
 release notes. Kodi's `<news>` metadata is intentionally not rewritten for these fork-only notes.
+
+The network-dependent add-on checker is not repeated here because pull-request CI already runs it for user
+patches, and its Kodi repository dependency lookup has no network timeout.
 
 The release commit is exactly the commit tagged for that version, and automation pushes do not recursively trigger
 another patch release. If a run fails after pushing, rerunning the workflow repairs the missing GitHub release or asset

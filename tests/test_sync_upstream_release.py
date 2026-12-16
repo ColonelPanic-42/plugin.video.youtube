@@ -266,6 +266,21 @@ def test_publish_release_uploads_missing_asset_to_existing_release(monkeypatch, 
     assert ('gh', 'release', 'upload', 'v1', str(asset), '--repo', 'fork') in calls
 
 
+def test_validate_runs_the_selected_commands_and_reports_progress(capsys):
+    calls = []
+
+    def runner(args, cwd=None):
+        calls.append(tuple(args))
+        return completed(args)
+
+    sync.validate(runner, (('local-check',),))
+    sync.validate(runner)
+
+    assert calls[0] == ('local-check',)
+    assert calls[1:] == list(sync.VALIDATION_COMMANDS)
+    assert 'validating: local-check' in capsys.readouterr().out
+
+
 def test_validate_sync_bootstraps_an_already_merged_baseline(monkeypatch):
     item = release('v1')
     events = []

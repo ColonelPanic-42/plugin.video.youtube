@@ -185,11 +185,14 @@ def test_validate_patch_tree_hides_github_output_from_untrusted_validation(monke
     monkeypatch.setenv('GITHUB_OUTPUT', '/tmp/github-output')
     visible = []
     monkeypatch.setattr(sync, 'validate_nexus_compatibility_in_worktree', lambda: None)
-    monkeypatch.setattr(sync, 'validate', lambda run: visible.append('GITHUB_OUTPUT' not in os.environ))
+    monkeypatch.setattr(sync, 'validate',
+                        lambda run, commands: visible.append(('GITHUB_OUTPUT' not in os.environ, commands)))
 
     patch.validate_patch_tree(lambda *args: completed())
 
-    assert visible == [True]
+    assert visible == [(True, sync.LOCAL_VALIDATION_COMMANDS)]
+    assert sync.ADDON_CHECKER_COMMAND not in sync.LOCAL_VALIDATION_COMMANDS
+    assert sync.VALIDATION_COMMANDS == (sync.ADDON_CHECKER_COMMAND,) + sync.LOCAL_VALIDATION_COMMANDS
     assert os.environ['GITHUB_OUTPUT'] == '/tmp/github-output'
 
 
