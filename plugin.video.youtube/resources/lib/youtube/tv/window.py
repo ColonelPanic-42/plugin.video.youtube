@@ -688,7 +688,12 @@ class TVWindow(xbmcgui.WindowXML):
         are none."""
         shown = localfeed.newest(channel_ids, localfeed.read_unread(channel_ids))[:LOCAL_FEED_TILES]
         router.remember_feed(self.descriptions, shown)
-        tiles = [router.feed_item(video) for video in shown]
+        keep = self._keep()
+        tiles = []
+        for video in shown:
+            item = router.feed_item(video)
+            if keep(item):
+                tiles.append(item)
         if not tiles:
             return [model.Row('', [{'kind': 'action', 'title': kodi.string(30385), 'icon': 'subscriptions',
                                     'target': {'type': 'none'}, 'plot': ''}])]
