@@ -818,7 +818,8 @@ def playlist_items(monkeypatch, ids):
         item['id'] = video_id
         items.append(item)
     monkeypatch.setattr(router.Plugin, 'fetch', lambda self, desc, use_cache=True: {})
-    monkeypatch.setattr(parser, 'parse_page', lambda resp: {'shelves': [{'items': items}]})
+    monkeypatch.setattr(parser, 'parse_page', lambda resp: {'shelves': [{'items': items, 'continuation': None}],
+                                                            'continuation': None})
 
 
 def queued(query):
@@ -845,6 +846,39 @@ def test_play_random_plays_one_of_the_playlists_videos_alone(monkeypatch):
     assert len(picked) == 1 and picked[0] in ('a', 'b', 'c') and position == 0
     # A chosen first video keeps the playlist's order.
     assert queued('?list=PLx&order=random&v=b') == (['a', 'b', 'c'], 1)
+
+
+def paged_playlist_items(monkeypatch, last_token=None):
+    """A playlist whose three videos arrive one to a page; returns the continuation tokens requested."""
+    calls = []
+    pages_by_token = {
+        None: {'shelves': [{'items': [video('a')], 'continuation': 'P2'}], 'continuation': None},
+        'P2': {'shelves': [{'items': [video('b')], 'continuation': 'P3'}], 'continuation': None},
+        'P3': {'shelves': [{'items': [video('c')], 'continuation': last_token}], 'continuation': None},
+    }
+
+    def fetch(self, desc, use_cache=True):
+        calls.append(desc.get('ctoken'))
+        return desc.get('ctoken')
+    monkeypatch.setattr(router.Plugin, 'fetch', fetch)
+    monkeypatch.setattr(parser, 'parse_page', lambda resp: pages_by_token[resp])
+    return calls
+
+
+@pytest.mark.parametrize('order, expected', [('shuffle', ['a', 'b', 'c']), ('random', ['c'])])
+def test_shuffle_and_play_random_choose_from_every_playlist_page(monkeypatch, order, expected):
+    calls = paged_playlist_items(monkeypatch)
+    monkeypatch.setattr(router.random, 'shuffle', lambda videos: None)
+    monkeypatch.setattr(router.random, 'choice', lambda videos: videos[-1])
+    assert queued('?list=PLx&order=' + order) == (expected, 0)
+    assert calls == [None, 'P2', 'P3']
+
+
+def test_a_shuffled_playlist_stops_paging_when_its_token_repeats(monkeypatch):
+    calls = paged_playlist_items(monkeypatch, last_token='P3')
+    monkeypatch.setattr(router.random, 'shuffle', lambda videos: None)
+    assert queued('?list=PLx&order=shuffle') == (['a', 'b', 'c'], 0)
+    assert calls == [None, 'P2', 'P3']
 
 
 @pytest.mark.parametrize('shuffle, random_one, expected', [

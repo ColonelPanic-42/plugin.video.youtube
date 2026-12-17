@@ -1433,23 +1433,29 @@ class Plugin(pages.Pages):
 
     def _more_pages(self, ep, items, token, batch=None, count=None):
         """Follow the continuation until the listing holds `count` pages (pages_per_listing unless
-        given), so each listing is longer and needs fewer Next page clicks. Returns (items, token for
-        the page after)."""
+        given; 0 means until the continuation ends), so each listing is longer and needs fewer Next
+        page clicks. Returns (items, token for the page after)."""
         batch = batch or pages.list_batch
         seen = {i.get('id') for i in items if i.get('id')}
-        for _ in range((count or self._pages_per_listing()) - 1):
-            if not token:
-                break
+        seen_tokens = {token}
+        wanted = self._pages_per_listing() if count is None else count
+        loaded = 1
+        while token and (wanted == 0 or loaded < wanted):
             try:
                 more, next_token = batch(parser.parse_page(self.fetch({'ep': ep, 'ctoken': token})))
             except (InnerTubeError, http.HTTPError) as exc:
                 kodi.log('stopped loading more pages: %s' % exc)  # keep what loaded, page on from here
                 break
+            loaded += 1
             # Pages can overlap where they meet.
             fresh = [i for i in more if not i.get('id') or i['id'] not in seen]
             seen.update(i['id'] for i in fresh if i.get('id'))
             items = items + fresh
-            token = next_token if next_token != token and not pages.repeated(more, fresh) else None
+            if next_token == token or next_token in seen_tokens or pages.repeated(more, fresh):
+                token = None
+            else:
+                token = next_token
+                seen_tokens.add(token)
         return items, token
 
     def _more_rows(self, ep, token, titles):
@@ -2422,11 +2428,16 @@ class Plugin(pages.Pages):
         return self.params.get('incognito', '').lower() in ('1', 'true')
 
     def _playlist_videos(self, playlist_id):
-        """A playlist's video tiles. Mixes (RD...) have no playlist page; they come from the watch page."""
+        """A playlist's video tiles. Mixes (RD...) have no playlist page; they come from the watch page.
+        Shuffle and Play random follow the playlist's continuation to its end, or they couldn't choose from it all."""
         if is_mix(playlist_id):
             return self._mix_items(playlist_id)[0]
         page = parser.parse_page(self.fetch({'ep': 'browse', 'id': 'VL' + playlist_id}))
-        return [i for s in page['shelves'] for i in s['items'] if i['kind'] == 'video']
+        items = [i for s in page['shelves'] for i in s['items'] if i['kind'] == 'video']
+        whole = self.params.get('order') in ('shuffle', 'random') and not self.params.get('v')
+        if whole:
+            items, _token = self._more_pages('browse', items, pages.paged_token(page['shelves'], page), count=0)
+        return items
 
     def shorts(self):
         """Like the TV app's Shorts button: start playing the Shorts feed as a playlist."""
