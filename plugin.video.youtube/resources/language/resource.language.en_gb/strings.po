@@ -1389,3 +1389,119 @@ msgstr ""
 msgctxt "#30408"
 msgid "When a video ends, play the one YouTube suggests next (when signed in, the account's own pick), and so on. While a video plays from Kodi's playlist, the next one is queued there. Show related videos after playback applies when this is off."
 msgstr ""
+
+msgctxt "#30409"
+msgid "Resume videos sent from remote apps"
+msgstr ""
+
+msgctxt "#30410"
+msgid "Start a video sent from a remote app such as Kore or Yatse where it was stopped the last time it was sent. Kodi keeps that resume point, but only offers it for videos picked in its lists. A video watched from the add-on's lists keeps a resume point of its own."
+msgstr ""
+
+msgctxt "#30411"
+msgid "Show All subscriptions"
+msgstr ""
+
+msgctxt "#30412"
+msgid "Add All subscriptions to the main menu: the newest uploads of the account's subscriptions and the local subscriptions together, newest first. Each channel's uploads are read in the background, so a long list of channels takes a while to fill in."
+msgstr ""
+
+msgctxt "#30413"
+msgid "All subscriptions"
+msgstr ""
+
+msgctxt "#30414"
+msgid "Shuffle"
+msgstr ""
+
+msgctxt "#30415"
+msgid "Play random"
+msgstr ""
+
+msgctxt "#30416"
+msgid "Show Shuffle in playlists' menus"
+msgstr ""
+
+msgctxt "#30417"
+msgid "Add Shuffle beside Play all in a playlist's context menu: it plays all of the playlist's videos in random order."
+msgstr ""
+
+msgctxt "#30418"
+msgid "Show Play random in playlists' menus"
+msgstr ""
+
+msgctxt "#30419"
+msgid "Add Play random beside Play all in a playlist's context menu: it plays one of the playlist's videos, picked at random."
+msgstr ""
+
+msgctxt "#30420"
+msgid "Local feeds…"
+msgstr ""
+
+msgctxt "#30421"
+msgid "New feed…"
+msgstr ""
+
+msgctxt "#30422"
+msgid "Local feeds for %s"
+msgstr ""
+
+msgctxt "#30423"
+msgid "Feed name"
+msgstr ""
+
+msgctxt "#30424"
+msgid "Make a feed of your own, such as Music: name it, then add channels to it with Local feeds… in their menus. It lists their newest uploads together."
+msgstr ""
+
+msgctxt "#30425"
+msgid "Delete the feed %s? Its channels stay subscribed wherever they are."
+msgstr ""
+
+msgctxt "#30426"
+msgid "Local feeds updated"
+msgstr ""
+
+msgctxt "#30427"
+msgid "No channels in this feed yet. Add some with Local feeds… in their menus."
+msgstr ""
+
+msgctxt "#30428"
+msgid "Rename feed"
+msgstr ""
+
+msgctxt "#30429"
+msgid "Delete feed"
+msgstr ""
+
+msgctxt "#30430"
+msgid "Local feeds"
+msgstr ""
+
+msgctxt "#30431"
+msgid "Stream selection"
+msgstr ""
+
+msgctxt "#30432"
+msgid "How Inputstream Adaptive picks a video's quality. Choose in the player lists every resolution of each codec in the player's video settings, where Adaptive lists only each codec's best. Inputstream Adaptive's own uses its Stream selection setting. Live streams always play at a fixed resolution."
+msgstr ""
+
+msgctxt "#30433"
+msgid "Inputstream Adaptive's own"
+msgstr ""
+
+msgctxt "#30434"
+msgid "Adaptive"
+msgstr ""
+
+msgctxt "#30435"
+msgid "Choose in the player"
+msgstr ""
+
+msgctxt "#30436"
+msgid "Fixed resolution"
+msgstr ""
+
+msgctxt "#30437"
+msgid "Ask each time"
+msgstr ""

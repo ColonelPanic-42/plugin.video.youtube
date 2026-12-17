@@ -12,6 +12,7 @@ import xbmc
 import xbmcgui
 
 from .. import (
+    allsubs,
     art,
     auth,
     comments,
@@ -21,6 +22,7 @@ from .. import (
     http,
     kodi,
     localfeed,
+    localfeeds,
     localsubs,
     maintenance,
     pages,
@@ -328,6 +330,11 @@ class TVWindow(xbmcgui.WindowXML):
             self._settings_changed()
         elif kind == 'local':
             self._push(model.LocalScreen(entry['title'], self._local_rows), replace=True, entry=entry['id'])
+        elif kind == 'local_feed':
+            self._push(model.LocalScreen(entry['title'], lambda: self._local_feed_screen_rows(target['feed'])),
+                       replace=True, entry=entry['id'])
+        elif kind == 'all_subscriptions':
+            self._push(model.LocalScreen(entry['title'], self._all_feed_rows), replace=True, entry=entry['id'])
         elif kind == 'favourites':
             self._push(model.LocalScreen(entry['title'], self._favourite_rows), replace=True, entry=entry['id'])
         elif kind == 'browse':
@@ -510,6 +517,8 @@ class TVWindow(xbmcgui.WindowXML):
             self._open_comment(item)
         elif kind == 'action' and target['type'] == 'comments_order':
             self._switch_comment_order(target['order'])
+        elif kind == 'action' and target['type'] == 'open_feed':
+            self._push(model.LocalScreen(item['title'], lambda: self._local_feed_screen_rows(target['feed'])))
         elif kind == 'action':
             self._run_action(target['type'])
         elif kind == 'query':
@@ -609,9 +618,14 @@ class TVWindow(xbmcgui.WindowXML):
         followed = localsubs.channels()
         actions = [{'kind': 'action', 'title': kodi.string(30284), 'icon': 'subscriptions',
                     'target': {'type': 'import_local'}, 'plot': kodi.string(30285)}]
+        actions.append({'kind': 'action', 'title': kodi.string(30421), 'icon': 'subscriptions',
+                        'target': {'type': 'new_feed'}, 'plot': kodi.string(30424)})
         if followed:
             actions.append({'kind': 'action', 'title': kodi.string(30204), 'icon': 'subscriptions',
                             'target': {'type': 'local_feed'}, 'plot': kodi.string(30384)})
+        actions.extend({'kind': 'action', 'title': feed['name'], 'icon': 'subscriptions',
+                        'target': {'type': 'open_feed', 'feed': feed['id']}, 'plot': router.feed_plot(feed)}
+                       for feed in localfeeds.feeds())
         rows = [model.Row('', actions)]
         tiles = [parser.channel_item(c['id'], c['title'], self.banners.avatar_address(c['id'])) for c in followed]
         for start in range(0, len(tiles), model.GRID_COLUMNS):
@@ -649,11 +663,29 @@ class TVWindow(xbmcgui.WindowXML):
                 self._refresh_screen()
         elif action == 'local_feed':
             self._push(model.LocalScreen(kodi.string(30204), self._local_feed_rows))
+        elif action == 'new_feed':
+            if router.new_feed():
+                self._refresh_screen()
 
     def _local_feed_rows(self):
-        """New uploads: the local subscriptions' newest uploads (see localfeed), newest first, GRID_COLUMNS to a row;
-        a message when there are none."""
-        channel_ids = [channel['id'] for channel in localsubs.channels()]
+        """New uploads: the local subscriptions' newest uploads (see _feed_rows)."""
+        return self._feed_rows(allsubs.local_ids())
+
+    def _local_feed_screen_rows(self, feed_id):
+        """A local feed: its channels' newest uploads (see _feed_rows), or how to add channels while it has none."""
+        channel_ids = localfeeds.channel_ids(feed_id)
+        if not channel_ids:
+            return [model.Row('', [{'kind': 'action', 'title': kodi.string(30427), 'icon': 'subscriptions',
+                                    'target': {'type': 'none'}, 'plot': ''}])]
+        return self._feed_rows(channel_ids)
+
+    def _all_feed_rows(self):
+        """All subscriptions: the account's and the local subscriptions' newest uploads (see allsubs, _feed_rows)."""
+        return self._feed_rows(allsubs.channel_ids(self.pages))
+
+    def _feed_rows(self, channel_ids):
+        """The channels' newest uploads (see localfeed), newest first, GRID_COLUMNS to a row; a message when there
+        are none."""
         shown = localfeed.newest(channel_ids, localfeed.read_unread(channel_ids))[:LOCAL_FEED_TILES]
         router.remember_feed(self.descriptions, shown)
         tiles = [router.feed_item(video) for video in shown]
@@ -812,6 +844,8 @@ class TVWindow(xbmcgui.WindowXML):
                 choices[choice][1]()
             return
         if item['kind'] == 'action':
+            if (item['target'] or {}).get('type') == 'open_feed':
+                self._feed_menu(item['target']['feed'])
             return
         channel_id = self._menu_channel(item)
         choices = []
@@ -846,6 +880,8 @@ class TVWindow(xbmcgui.WindowXML):
             if auth.active_account()[0] and entry and entry['playlist_id'] != WATCH_LATER:
                 choices.append((router.remove_from_playlist_entry(entry)[0],
                                 lambda: self._remove_from_playlist(entry)))
+        if item['kind'] == 'playlist':
+            choices.extend(self._playlist_play_choices(item))
         if item['kind'] == 'video' and not channel_id:  # the tile names no channel id: looked up once chosen
             choices.append((kodi.string(30103), lambda: self._go_to_channel_of(item)))
         elif channel_id and channel_id != self._screen_id():
@@ -855,6 +891,8 @@ class TVWindow(xbmcgui.WindowXML):
             choices.append(self._subscription_choice(channel_id, item['channel'] or item['title']))
         if channel_id:
             choices.append(self._local_choice(channel_id, item['channel'] or item['title']))
+            choices.append((kodi.string(30420),
+                            lambda: router.choose_feeds(channel_id, item['channel'] or item['title'])))
         favourite = router.favourite_of(item, channel_id if item['kind'] == 'video' else None)
         if favourite:
             choices.append(self._favourite_choice(favourite))
@@ -863,6 +901,21 @@ class TVWindow(xbmcgui.WindowXML):
         choice = xbmcgui.Dialog().contextmenu([label for label, _ in choices])
         if choice >= 0:
             self._guarded(choices[choice][1])
+
+    @staticmethod
+    def _playlist_play_choices(item):
+        """A playlist tile's Play all, Shuffle and Play random (see router.playlist_play_entries); choosing the tile
+        opens its page, as the plugin's listings do."""
+        playlist_id = router.playlist_id_of(item)
+        entries = router.playlist_play_entries(playlist_id) if playlist_id else []
+        return [(label, lambda action=action: xbmc.executebuiltin(action)) for label, action in entries]
+
+    def _feed_menu(self, feed_id):
+        """A local feed tile's Rename feed and Delete feed, then the screen shown again."""
+        choices = [(kodi.string(30428), router.rename_feed), (kodi.string(30429), router.delete_feed)]
+        choice = xbmcgui.Dialog().contextmenu([label for label, _ in choices])
+        if choice >= 0 and choices[choice][1](feed_id):
+            self._refresh_screen()
 
     def _menu_channel(self, item):
         """The channel a tile's menu is about: the one it is or names, else, for a video, the one its watch page

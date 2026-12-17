@@ -3,7 +3,7 @@
 """Fetching YouTube's pages and the main menu, shared by the plugin's listings and the TV interface."""
 import json
 
-from . import auth, icons, kodi, parser
+from . import allsubs, auth, icons, kodi, localfeeds, parser
 from .innertube import InnerTube, InnerTubeError
 
 PAGE_TTL = 600
@@ -110,10 +110,38 @@ def pinned_title(pin):
     return kodi.string(label) or pin['title'] if label else pin['title']
 
 
+def pinned_entry(pin):
+    """A pinned entry of the main menu: a page, or a local feed (named as it is now; None once it's deleted)."""
+    if pin.get('feed'):
+        feed = localfeeds.get(pin['feed'])
+        return feed and {'id': pin['id'], 'title': feed['name'], 'thumb': icons.media('new_uploads.png'),
+                         'channel': False, 'pinned': True, 'target': {'type': 'local_feed', 'feed': pin['feed']}}
+    target = {'type': 'browse', 'browse_id': pin.get('browse_id') or pin['id'], 'params': pin.get('params')}
+    if pin.get('tabs'):
+        target['tabs'] = 1  # opens the page's tabs (Subscriptions' channels)
+    return {'id': pin['id'], 'title': pinned_title(pin), 'thumb': pin.get('thumb', ''), 'target': target,
+            'channel': False, 'pinned': True}
+
+
 def local_subscriptions_entry():
     """The main menu's Local subscriptions, after YouTube's own entries."""
     return {'id': icons.LOCAL_SUBSCRIPTIONS, 'title': kodi.string(30283), 'thumb': '', 'target': {'type': 'local'},
             'channel': False}
+
+
+def all_subscriptions_entry():
+    """The main menu's All subscriptions (see allsubs), after Local subscriptions."""
+    return {'id': icons.ALL_SUBSCRIPTIONS, 'title': kodi.string(30413), 'thumb': '',
+            'target': {'type': 'all_subscriptions'}, 'channel': False}
+
+
+def add_on_entries():
+    """The main menu's entries of the add-on's own, after YouTube's: Local subscriptions, All subscriptions while
+    its setting is on, and Favourites."""
+    own = [local_subscriptions_entry()]
+    if allsubs.enabled():
+        own.append(all_subscriptions_entry())
+    return own + [favourites_entry()]
 
 
 def favourites_entry():
@@ -204,15 +232,12 @@ class Pages:
         """Sidebar entries after the user's customisation (order, hidden, pinned channels)."""
         state = self._state().get('menu', {})
         guide = self.guide()
-        entries = [e for e in guide if not e['channel']] + [local_subscriptions_entry(), favourites_entry()]
+        entries = [e for e in guide if not e['channel']] + add_on_entries()
         channels = [e for e in guide if e['channel']]
         for pin in state.get('pinned', []):
-            if not any(e['id'] == pin['id'] for e in entries):
-                target = {'type': 'browse', 'browse_id': pin.get('browse_id') or pin['id'], 'params': pin.get('params')}
-                if pin.get('tabs'):
-                    target['tabs'] = 1  # opens the page's tabs (Subscriptions' channels)
-                entries.append({'id': pin['id'], 'title': pinned_title(pin), 'thumb': pin.get('thumb', ''),
-                                'target': target, 'channel': False, 'pinned': True})
+            entry = pinned_entry(pin)
+            if entry and not any(e['id'] == pin['id'] for e in entries):
+                entries.append(entry)
         order = state.get('order', [])
         if order:
             rank = {entry_id: index for index, entry_id in enumerate(order)}
