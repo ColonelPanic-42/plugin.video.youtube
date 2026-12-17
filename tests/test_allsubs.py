@@ -2,7 +2,7 @@ import xbmcaddon
 import xbmcplugin
 from test_localfeed import FEEDS, A, B
 
-from resources.lib.youtube import allsubs, http, icons, localfeed, localsubs, pages, router
+from resources.lib.youtube import allsubs, auth, http, icons, localfeed, localsubs, pages, router
 from resources.lib.youtube.innertube import InnerTubeError
 
 C = 'UCcccccccccccccccccccccc'
@@ -38,6 +38,7 @@ def test_signed_out_or_unread_the_account_adds_none():
     assert allsubs.account_ids(FakePages([C], signed_in=False)) == []
     assert allsubs.account_ids(FakePages(error=InnerTubeError('x'))) == []
     assert allsubs.account_ids(FakePages(error=http.HTTPError(500, '', ''))) == []
+    assert allsubs.account_ids(FakePages(error=auth.AuthError('invalid_grant'))) == []
 
 
 def test_the_service_reads_the_accounts_channels_only_while_the_setting_is_on():
