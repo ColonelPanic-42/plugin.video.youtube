@@ -6,7 +6,7 @@ The router keeps upstream's normal playback resolution. This module carries the 
 when YouTube refuses direct media, plus the Kodi 20 inputstream annotations those fallbacks need."""
 import xbmcgui
 
-from . import hls, hlsfallback, kodi
+from . import hls, hlsfallback, http, kodi, proxy, relay
 from .innertube import TV
 from .mediaprobe import MEDIA_REFUSED, PREFER_HLS
 
@@ -93,6 +93,18 @@ class FallbackPlayback:
             player_url = None
         return resp, client, player_url, li
 
+    def _hls_playlist(self, url, ua):
+        """The playlist on the player route: direct when video is not relayed, even when the add-on's
+        network proxy is configured for its API and metadata requests."""
+        if proxy.configured() is None or relay.enabled():
+            return self.plugin._hls_playlist(url, ua)
+        try:
+            _, body = http.request_direct(url, headers={'User-Agent': ua})
+        except http.HTTPError as exc:
+            kodi.log('no HLS playlist: %s' % exc)
+            return ''
+        return body.decode('utf-8', 'replace')
+
     def _stream_source(self, video_id, resp, ua, live):
         """The router's stream source, except HLS comes first when direct media is already known untrusted."""
         hls_url = resp.get('streamingData', {}).get('hlsManifestUrl')
@@ -108,7 +120,7 @@ class FallbackPlayback:
         """The viewer's chosen HLS variant when direct media is already known untrusted."""
         plugin = self.plugin
         url = resp.get('streamingData', {}).get('hlsManifestUrl')
-        playlist = plugin._hls_playlist(url, ua)
+        playlist = self._hls_playlist(url, ua)
         if playlist:
             playlist = hlsfallback.preferred_audio(playlist, url,
                                                    audio_pref=kodi.setting('audio_track') or 'original',
@@ -128,7 +140,7 @@ class FallbackPlayback:
         """Where fallback HLS should play from: a local copy within Maximum quality and with only the preferred
         audio rendition per group when the service is up, else YouTube's master playlist itself."""
         plugin = self.plugin
-        playlist = plugin._hls_playlist(url, ua)
+        playlist = self._hls_playlist(url, ua)
         if playlist:
             playlist = hlsfallback.preferred_audio(playlist, url, audio_pref=kodi.setting('audio_track') or 'original',
                                                    ui_lang=plugin.api.hl)

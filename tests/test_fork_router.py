@@ -182,6 +182,73 @@ def test_live_hls_fallback_keeps_preferred_audio_and_low_resolution_cap(monkeypa
     assert 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/low.m3u8' in served
 
 
+def test_hls_fallback_reads_the_playlist_directly_when_video_is_not_relayed(monkeypatch):
+    """The player route is direct with a configured network proxy unless Send video through the proxy is on."""
+    from resources.lib.youtube import http, kodi, proxy
+    url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
+    master = '\n'.join([
+        '#EXTM3U',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=1920x1080',
+        'high.m3u8',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144',
+        'low.m3u8',
+    ])
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'proxy_type', proxy.HTTP)
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'proxy_host', 'proxy.invalid')
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'proxy_port', 1)
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'proxy_video', False)
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'max_quality', 240)
+
+    def direct_read(u, *args, **kwargs):
+        assert u == url
+        return 200, master.encode()
+
+    def proxied_read(u, *args, **kwargs):
+        raise AssertionError('the fallback playlist took the proxied metadata route')
+
+    monkeypatch.setattr(http, 'request_direct', direct_read)
+    resp = {'streamingData': {'hlsManifestUrl': url},
+            'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
+    client = dict({'ua': 'Test UA/1.0'}, **{mediaprobe.PREFER_HLS: True})
+    ok, li = play(PlayerApi(resp, client=client), monkeypatch, reads=proxied_read)
+    assert ok and li.path == 'http://127.0.0.1:50152/hls/abcdefghijk.m3u8'
+    with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
+        served = handle.read()
+    assert 'high.m3u8' not in served
+    assert 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/low.m3u8' in served
+
+
+def test_hls_fallback_reads_and_rewrites_through_the_relay_when_video_is_relayed(monkeypatch):
+    from resources.lib.youtube import http, kodi, proxy
+    url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
+    master = '\n'.join([
+        '#EXTM3U',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=1920x1080',
+        'high.m3u8',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144',
+        'low.m3u8',
+    ])
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'proxy_type', proxy.HTTP)
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'proxy_host', 'proxy.invalid')
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'proxy_port', 1)
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'proxy_video', True)
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'max_quality', 240)
+
+    def direct_read(u, *args, **kwargs):
+        raise AssertionError('the relayed fallback playlist bypassed the proxy')
+
+    monkeypatch.setattr(http, 'request_direct', direct_read)
+    resp = {'streamingData': {'hlsManifestUrl': url},
+            'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
+    client = dict({'ua': 'Test UA/1.0'}, **{mediaprobe.PREFER_HLS: True})
+    ok, li = play(PlayerApi(resp, client=client), monkeypatch,
+                  reads=lambda u, headers=None, **kw: (200, master.encode()))
+    assert ok and li.path == 'http://127.0.0.1:50152/hls/abcdefghijk.m3u8'
+    with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
+        served = handle.read()
+    assert served.count('http://127.0.0.1:50152/relay/') == 1  # only the capped 144p variant remains
+
+
 def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(monkeypatch):
     from test_hls import MASTER
     from test_mpd import FORMATS
