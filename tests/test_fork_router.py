@@ -71,6 +71,13 @@ def test_a_shuffled_playlist_stops_paging_when_its_token_repeats(monkeypatch):
     assert calls == [None, 'P2', 'P3']
 
 
+def test_a_shuffled_playlist_stops_paging_when_its_tokens_loop(monkeypatch):
+    calls = paged_playlist_items(monkeypatch, last_token='P2')
+    monkeypatch.setattr(router.random, 'shuffle', lambda videos: None)
+    assert queued('?list=PLx&order=shuffle') == (['a', 'b', 'c'], 0)
+    assert calls == [None, 'P2', 'P3']
+
+
 def test_play_marks_a_dash_manifest_for_inputstream_adaptive(monkeypatch):
     from test_mpd import FORMATS
     resp = {'streamingData': {'adaptiveFormats': FORMATS}, 'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
