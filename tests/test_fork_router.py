@@ -8,7 +8,7 @@ import xbmcplugin
 from test_router import PlayerApi as UpstreamPlayerApi
 from test_router import choose_play, guide_entries, play, published, queued, run, video
 
-from resources.lib.youtube import overlay, parser, router
+from resources.lib.youtube import mediaprobe, overlay, parser, router
 
 
 class PlayerApi(UpstreamPlayerApi):
@@ -92,7 +92,7 @@ def test_play_prefers_hls_when_direct_media_is_untrusted(monkeypatch, query):
     hls_url = 'https://manifest.googlevideo.com/x.m3u8'
     resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': hls_url},
             'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
-    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
+    client = dict({'ua': 'Test UA/1.0'}, **{mediaprobe.PREFER_HLS: True})
     monkeypatch.setitem(xbmcaddon.SETTINGS, router.STREAM_SELECTION, 2)
     ok, li = play(PlayerApi(resp, client=client), monkeypatch, query=query)
     assert ok and li.path == hls_url and li.mime == 'application/vnd.apple.mpegurl'
@@ -120,7 +120,7 @@ def test_play_hls_fallback_serves_only_the_preferred_audio(monkeypatch):
 
     resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
             'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
-    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
+    client = dict({'ua': 'Test UA/1.0'}, **{mediaprobe.PREFER_HLS: True})
     ok, li = play(PlayerApi(resp, client=client), monkeypatch, reads=reads)
     assert ok and li.path == 'http://127.0.0.1:50152/hls/abcdefghijk.m3u8'
     with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
@@ -142,7 +142,7 @@ def test_play_hls_fallback_caps_the_master_at_maximum_quality(monkeypatch):
 
     resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
             'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
-    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
+    client = dict({'ua': 'Test UA/1.0'}, **{mediaprobe.PREFER_HLS: True})
     ok, li = play(PlayerApi(resp, client=client), monkeypatch, reads=reads)
     assert ok and li.properties['inputstream'] == 'inputstream.ffmpegdirect'
     assert 'inputstream.adaptive.chooser_resolution_max' not in li.properties
@@ -163,7 +163,7 @@ def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(mo
     monkeypatch.setattr(http, 'request', lambda u, headers=None, **kw: (200, master.encode()))
     resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
             'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
-    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
+    client = dict({'ua': 'Test UA/1.0'}, **{mediaprobe.PREFER_HLS: True})
     ok, li, offered = choose_play(PlayerApi(resp, client=client), monkeypatch, 1)
     assert offered == ['1080p • 6.8 Mbps', '720p60 • 4.5 Mbps', '144p • 290 kbps']
     assert ok and li.path == 'http://127.0.0.1:50152/hls/abcdefghijk.m3u8'

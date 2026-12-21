@@ -19,6 +19,7 @@ from . import (
     clips,
     comments,
     compat,
+    continuations,
     describe,
     descriptions,
     external,
@@ -40,6 +41,7 @@ from . import (
     pages,
     parser,
     playback,
+    playbackfallback,
     qr,
     rating,
     relay,
@@ -50,7 +52,6 @@ from . import (
     watchlater,
 )
 from .innertube import TV, WATCH_LATER, InnerTube, InnerTubeError
-from .mediaprobe import MEDIA_REFUSED, PREFER_HLS
 
 BASE_URL = 'plugin://%s/' % kodi.ADDON_ID
 ROW_PAGES = 3  # pages of rows per listing at least: one page holds only three or four rows
@@ -81,11 +82,9 @@ MENU_ENTRIES = ('quality', 'play_mode', 'from_start', 'channel', 'related', 'com
 # stream offered before they start (MPV) take 15-40 seconds over a whole manifest.
 SINGLE_VIDEO, SINGLE_AUDIO, SINGLE_SUBTITLE = 'single_video', 'single_audio', 'single_subtitle'
 ISA = 'inputstream.adaptive'
-FFMPEGDIRECT = 'inputstream.ffmpegdirect'
 RATE_TIMEOUT = 2  # seconds for the read of a format's index: playback waits on it
 DASH_MIME = 'application/dash+xml'
 HLS_MIME = 'application/vnd.apple.mpegurl'
-MANIFEST_TYPES = {DASH_MIME: 'mpd', HLS_MIME: 'hls'}  # Kodi 20's ISA requires this; Kodi 21 detects it
 
 
 def error_message(exc):
@@ -596,25 +595,11 @@ def _stream_item(path, mime, ua, from_start=False):
     li.setMimeType(mime)
     li.setContentLookup(False)
     li.setProperty('inputstream', ISA)
+    li.setProperty(ISA + '.manifest_type', playbackfallback.MANIFEST_TYPES[mime])
     li.setProperty(ISA + '.manifest_headers', headers)
     li.setProperty(ISA + '.stream_headers', headers)
     if from_start:
         li.setProperty(ISA + '.play_timeshift_buffer', 'true')
-    return li
-
-
-def _inputstream_item(path, mime, ua, from_start=False, ffmpegdirect=False):
-    """The manifest ListItem for this fork's Kodi/inputstream combination. ISA gets the manifest type Kodi 20
-    requires; ffmpegdirect plays the demuxed HLS whose packed-audio renditions ISA leaves silent."""
-    if not ffmpegdirect:
-        li = _stream_item(path, mime, ua, from_start)
-        li.setProperty(ISA + '.manifest_type', MANIFEST_TYPES[mime])
-        return li
-    li = xbmcgui.ListItem(path=path, offscreen=True)
-    li.setMimeType(mime)
-    li.setContentLookup(False)
-    li.setProperty('inputstream', FFMPEGDIRECT)
-    li.setProperty(FFMPEGDIRECT + '.manifest_type', MANIFEST_TYPES[mime])
     return li
 
 
@@ -1258,6 +1243,8 @@ class Plugin(pages.Pages):
         # A path the add-on doesn't make itself: a remote's (Kore, Yatse), a favourite's, a .strm file's.
         self.handed_over = (self.route, self.params) != asked
         super().__init__(InnerTube())
+        self._playback_fallback = playbackfallback.FallbackPlayback(
+            self, _select_quality, quality_label, _relayed, _is_live, _demuxed_hls)
         self.banners = art.Banners()
         self.fanart = ''  # a channel page's banner, for everything listed on it
         self.show_fanart = kodi.setting_bool('content_fanart')
@@ -1543,19 +1530,6 @@ class Plugin(pages.Pages):
             items = items + fresh
             token = next_token if next_token != token and not pages.repeated(more, fresh) else None
         return items, token
-
-    def _all_pages(self, ep, items, token):
-        """Follow a continuation to its end, stopping if YouTube's continuation tokens loop. Used only
-        where choosing from a listing requires it all, so normal listings keep their bounded page count."""
-        seen_tokens = {token}
-
-        def batch(page):
-            more, next_token = pages.list_batch(page)
-            repeated = next_token in seen_tokens
-            seen_tokens.add(next_token)
-            return more, None if repeated else next_token
-
-        return self._more_pages(ep, items, token, batch=batch, count=10 ** 9)
 
     def _more_rows(self, ep, token, titles):
         """Add the rows of the next few pages as folders too. A page of rows (Home, the topic pages)
@@ -2089,51 +2063,10 @@ class Plugin(pages.Pages):
             if resp is None:
                 return self._fail_resolve(_player_error_message(exc))
             client = TV
-        refused = None
-        li = None
-        if client.get(MEDIA_REFUSED):
-            # The app clients' SABR sessions can stay unprotected when their direct URLs are refused;
-            # try them before the signed-in TV player, whose SABR session can ask for a PO token.
-            initial_live = _is_live(resp)
-            if self._can_play_sabr(initial_live):
-                sabr_resp, sabr_client = self._sabr_response(video_id, resp, client, initial_live)
-                li = self._sabr_item(video_id, sabr_resp, sabr_client)
-                if li is not None:
-                    resp, client = sabr_resp, sabr_client
-            if li is None:
-                tv_resp, tv_player_url = self._tv_fallback(video_id)
-                if tv_resp is not None:
-                    refused = (resp, client)
-                    resp, player_url = tv_resp, tv_player_url
-                    client = TV
+        resp, client, player_url, li = self._playback_fallback.sabr_route(video_id, resp, client, player_url)
         live = _is_live(resp)
-        # The TV player's streams play only through inputstream.sabr, whatever the SABR playback setting.
-        sabr_wanted = player_url is not None or self._wants_sabr(live)
-        candidates = []
-        if li is None and sabr_wanted:
-            if client is not TV:
-                candidates.append(self._sabr_response(video_id, resp, client, live))
-            if not candidates or candidates[0][0] is not resp:
-                candidates.append((resp, client))
-            for candidate_resp, candidate_client in candidates:
-                li = self._sabr_item(video_id, candidate_resp, candidate_client, player_url)
-                if li is not None:
-                    resp, client = candidate_resp, candidate_client
-                    break
-        if li is None and live and client is not TV:
-            hls_candidates = [candidate for candidate in candidates
-                              if candidate[0].get('streamingData', {}).get('hlsManifestUrl')]
-            if hls_candidates:
-                resp, client = next((candidate for candidate in hls_candidates if not _demuxed_hls(candidate[0])),
-                                    hls_candidates[0])
-            resp, client = self._muxed_live(video_id, resp, client)
-        if li is None and refused is not None:
-            kodi.log('the TV player streams are unusable for %s; trying the refused app streams' % video_id)
-            resp, client = refused
-            player_url = None
-            live = _is_live(resp)
         if li is None and player_url is None:
-            li = self._adaptive_item(video_id, resp, client, live)
+            li = self._playback_fallback.adaptive_item(video_id, resp, client, live)
         if li is False:  # the viewer cancelled the choice of quality
             xbmcplugin.setResolvedUrl(self.handle, False, xbmcgui.ListItem(offscreen=True))
             return None
@@ -2235,36 +2168,25 @@ class Plugin(pages.Pages):
         """The ListItem inputstream.adaptive plays: the sound only, a chosen quality or every quality. False when
         the viewer cancels the choice of quality, None with nothing to play."""
         ua = client['ua']
-        prefer_hls = bool(client.get(PREFER_HLS))
         if self._wants_audio_only(live):
-            if prefer_hls:
-                path, mime = self._audio_source_with_fallback(video_id, resp, ua, live)
-            else:
-                path, mime = self._audio_source(video_id, resp, ua, live)
+            path, mime = self._audio_source(video_id, resp, ua, live)
         elif self.params.get('choose'):
-            if prefer_hls:
-                path, mime = self._chosen_source_with_fallback(video_id, resp, ua)
-            else:
-                path, mime = self._chosen_source(video_id, resp, ua, live)
+            path, mime = self._chosen_source(video_id, resp, ua, live)
             if path is False:
                 return False
         else:
             path, live_ua = self._live_dash(video_id, resp, client) if live else (None, None)
             if path:
                 mime, ua = DASH_MIME, live_ua
-            elif prefer_hls:
-                path, mime = self._stream_source_with_fallback(video_id, resp, ua, live)
             else:
                 path, mime = self._stream_source(video_id, resp, ua, live)
         if not path:
             return None
-        use_ffmpegdirect = prefer_hls and mime == HLS_MIME and not live
-        li = _inputstream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')),
-                               ffmpegdirect=use_ffmpegdirect)
-        if not self.params.get('choose') and not use_ffmpegdirect:
+        li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')))
+        if not self.params.get('choose'):
             _cap_resolution(li)
-            # ISA's adaptive start picks a live stream's quality by a guess at the bandwidth and, on Kodi 21,
-            # stays there: 480p30 of a 1080p60 stream. Fixed resolution plays the best within the cap.
+            # ISA's adaptive start picks a live stream's quality by a guess at the bandwidth and, on Kodi 21, stays
+            # there: 480p30 of a 1080p60 stream. Fixed resolution plays the best within the cap.
             selection = 'fixed-res' if live else stream_selection_type(kodi.setting_int(STREAM_SELECTION))
             if selection:
                 li.setProperty(ISA + '.stream_selection_type', selection)
@@ -2468,48 +2390,6 @@ class Plugin(pages.Pages):
                     return path, DASH_MIME
         return self._stream_source(video_id, resp, ua, live)
 
-    def _stream_source_with_fallback(self, video_id, resp, ua, live):
-        """_stream_source, except HLS comes first when direct media is already known untrusted."""
-        hls_url = resp.get('streamingData', {}).get('hlsManifestUrl')
-        if hls_url:
-            return self._hls_fallback_source(video_id, hls_url, ua), HLS_MIME
-        return self._stream_source(video_id, resp, ua, live)
-
-    def _audio_source_with_fallback(self, video_id, resp, ua, live):
-        """Audio-only playback for direct media already known untrusted: HLS, not a DASH manifest of bad URLs."""
-        return self._stream_source_with_fallback(video_id, resp, ua, live)
-
-    def _chosen_source_with_fallback(self, video_id, resp, ua):
-        """The viewer's chosen HLS variant when direct media is already known untrusted."""
-        url = resp.get('streamingData', {}).get('hlsManifestUrl')
-        playlist = self._hls_playlist(url, ua)
-        if playlist:
-            playlist = hlsfallback.preferred_audio(playlist, url,
-                                                   audio_pref=kodi.setting('audio_track') or 'original',
-                                                   ui_lang=self.api.hl)
-        options = hls.variants(playlist, url) if playlist else []
-        if options:
-            index = _select_quality([quality_label(height, fps, bitrate=rate) for height, fps, _, rate in options])
-            if index < 0:
-                return False, None
-            path = self._serve_hls(video_id, hlsfallback.keep_variant(playlist, url, options[index][2]), url)
-            if path:
-                return path, HLS_MIME
-        return self._stream_source_with_fallback(video_id, resp, ua, False)
-
-    def _hls_fallback_source(self, video_id, url, ua):
-        """Where ffmpegdirect should play fallback HLS from: a local copy within Maximum quality and with only
-        the preferred audio rendition per group when the service is up, else YouTube's master playlist itself."""
-        playlist = self._hls_playlist(url, ua)
-        if playlist:
-            playlist = hlsfallback.preferred_audio(playlist, url, audio_pref=kodi.setting('audio_track') or 'original',
-                                           ui_lang=self.api.hl)
-            playlist = hlsfallback.cap_variants(playlist, url, kodi.setting_int('max_quality'))
-            path = self._serve_hls(video_id, playlist, url)
-            if path:
-                return path
-        return _relayed(url, video_id)
-
     @staticmethod
     def _hls_playlist(url, ua):
         """A live stream's HLS master playlist, '' when it can't be read."""
@@ -2610,7 +2490,8 @@ class Plugin(pages.Pages):
         items = [i for s in page['shelves'] for i in s['items'] if i['kind'] == 'video']
         whole = self.params.get('order') in ('shuffle', 'random') and not self.params.get('v')
         if whole:
-            items, _token = self._all_pages('browse', items, pages.paged_token(page['shelves'], page))
+            items, _token = continuations.all_pages(
+                self._more_pages, 'browse', items, pages.paged_token(page['shelves'], page))
         return items
 
     def shorts(self):
