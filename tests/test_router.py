@@ -8,7 +8,7 @@ import xbmcaddon
 import xbmcgui
 import xbmcplugin
 
-from resources.lib.youtube import overlay, pages, parser, playback, router
+from resources.lib.youtube import pages, parser, playback, router
 
 
 def run(path, query=''):
@@ -848,39 +848,6 @@ def test_play_random_plays_one_of_the_playlists_videos_alone(monkeypatch):
     assert queued('?list=PLx&order=random&v=b') == (['a', 'b', 'c'], 1)
 
 
-def paged_playlist_items(monkeypatch, last_token=None):
-    """A playlist whose three videos arrive one to a page; returns the continuation tokens requested."""
-    calls = []
-    pages_by_token = {
-        None: {'shelves': [{'items': [video('a')], 'continuation': 'P2'}], 'continuation': None},
-        'P2': {'shelves': [{'items': [video('b')], 'continuation': 'P3'}], 'continuation': None},
-        'P3': {'shelves': [{'items': [video('c')], 'continuation': last_token}], 'continuation': None},
-    }
-
-    def fetch(self, desc, use_cache=True):
-        calls.append(desc.get('ctoken'))
-        return desc.get('ctoken')
-    monkeypatch.setattr(router.Plugin, 'fetch', fetch)
-    monkeypatch.setattr(parser, 'parse_page', lambda resp: pages_by_token[resp])
-    return calls
-
-
-@pytest.mark.parametrize('order, expected', [('shuffle', ['a', 'b', 'c']), ('random', ['c'])])
-def test_shuffle_and_play_random_choose_from_every_playlist_page(monkeypatch, order, expected):
-    calls = paged_playlist_items(monkeypatch)
-    monkeypatch.setattr(router.random, 'shuffle', lambda videos: None)
-    monkeypatch.setattr(router.random, 'choice', lambda videos: videos[-1])
-    assert queued('?list=PLx&order=' + order) == (expected, 0)
-    assert calls == [None, 'P2', 'P3']
-
-
-def test_a_shuffled_playlist_stops_paging_when_its_token_repeats(monkeypatch):
-    calls = paged_playlist_items(monkeypatch, last_token='P3')
-    monkeypatch.setattr(router.random, 'shuffle', lambda videos: None)
-    assert queued('?list=PLx&order=shuffle') == (['a', 'b', 'c'], 0)
-    assert calls == [None, 'P2', 'P3']
-
-
 @pytest.mark.parametrize('shuffle, random_one, expected', [
     (False, False, ['str30126']),
     (True, False, ['str30126', 'str30414']),
@@ -919,14 +886,13 @@ class PlayerApi:
     """Just enough InnerTube for play(): one player response, signed out."""
     hl = 'en'
 
-    def __init__(self, resp=None, error=None, client=None):
+    def __init__(self, resp=None, error=None):
         self.resp, self.error = resp, error
-        self.client = client or {'ua': 'Test UA/1.0'}
 
     def player(self, video_id):
         if self.error:
             raise self.error
-        return self.resp, self.client
+        return self.resp, {'ua': 'Test UA/1.0'}
 
     def signed_in(self):
         return False
@@ -955,97 +921,8 @@ def test_play_serves_a_dash_manifest(monkeypatch):
     assert ok and li.path == 'http://127.0.0.1:50152/mpd/abcdefghijk.mpd'
     assert li.label == 'T' and li.tag.getTitle() == 'T'  # not "play" when played by its URL
     assert li.mime == 'application/dash+xml'
-    assert li.properties['inputstream.adaptive.manifest_type'] == 'mpd'
     assert li.properties['inputstream.adaptive.stream_headers'] == 'User-Agent=Test%20UA/1.0'
     assert 'inputstream.adaptive.play_timeshift_buffer' not in li.properties
-
-
-
-@pytest.mark.parametrize('query', ['', '&audio=1'])
-def test_play_prefers_hls_when_direct_media_is_untrusted(monkeypatch, query):
-    """Even audio-only playback must not build a DASH manifest from direct URLs already found unusable."""
-    from test_mpd import FORMATS
-    hls_url = 'https://manifest.googlevideo.com/x.m3u8'
-    resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': hls_url},
-            'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
-    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
-    monkeypatch.setitem(xbmcaddon.SETTINGS, router.STREAM_SELECTION, 2)
-    ok, li = play(PlayerApi(resp, client=client), monkeypatch, query=query)
-    assert ok and li.path == hls_url and li.mime == 'application/vnd.apple.mpegurl'
-    assert li.properties['inputstream'] == 'inputstream.ffmpegdirect'
-    assert li.properties['inputstream.ffmpegdirect.manifest_type'] == 'hls'
-    assert 'inputstream.adaptive.stream_headers' not in li.properties
-    assert 'inputstream.adaptive.stream_selection_type' not in li.properties  # ISA isn't the inputstream here
-
-
-def test_play_hls_fallback_serves_only_the_preferred_audio(monkeypatch):
-    from test_mpd import FORMATS
-
-    from resources.lib.youtube import kodi
-    url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
-    master = '\n'.join([
-        '#EXTM3U',
-        '#EXT-X-MEDIA:URI="ar.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="ar",NAME="Arabic - dubbed-auto"',
-        '#EXT-X-MEDIA:URI="en.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en-US",NAME="English - original"',
-        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144,AUDIO="a"',
-        'video.m3u8',
-    ])
-    def reads(u, headers=None, **kw):
-        return 200, master.encode()
-
-    resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
-            'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
-    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
-    ok, li = play(PlayerApi(resp, client=client), monkeypatch, reads=reads)
-    assert ok and li.path == 'http://127.0.0.1:50152/hls/abcdefghijk.m3u8'
-    with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
-        served = handle.read()
-    assert 'ar.m3u8' not in served
-    assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/en.m3u8"' in served
-
-
-def test_play_hls_fallback_caps_the_master_at_maximum_quality(monkeypatch):
-    from test_hls import MASTER
-    from test_mpd import FORMATS
-
-    from resources.lib.youtube import kodi
-    url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
-    monkeypatch.setitem(xbmcaddon.SETTINGS, 'max_quality', 720)
-
-    def reads(u, headers=None, **kw):
-        return 200, MASTER.encode()
-
-    resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
-            'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
-    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
-    ok, li = play(PlayerApi(resp, client=client), monkeypatch, reads=reads)
-    assert ok and li.properties['inputstream'] == 'inputstream.ffmpegdirect'
-    assert 'inputstream.adaptive.chooser_resolution_max' not in li.properties
-    with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
-        served = handle.read()
-    assert 'itag/301' not in served  # 1080p is above the cap
-    assert 'itag/300' in served and 'itag/91' in served  # 720p and 144p remain adaptive
-
-
-def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(monkeypatch):
-    from test_hls import MASTER
-    from test_mpd import FORMATS
-
-    from resources.lib.youtube import http, kodi
-    url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
-    master = MASTER.replace('URI="https://manifest.googlevideo.com/hls_playlist/itag/233/index.m3u8"',
-                            'URI="audio/index.m3u8"')
-    monkeypatch.setattr(http, 'request', lambda u, headers=None, **kw: (200, master.encode()))
-    resp = {'streamingData': {'adaptiveFormats': FORMATS, 'hlsManifestUrl': url},
-            'videoDetails': {'videoId': 'abcdefghijk', 'title': 'T'}}
-    client = dict({'ua': 'Test UA/1.0'}, **{router.PREFER_HLS: True})
-    ok, li, offered = choose_play(PlayerApi(resp, client=client), monkeypatch, 1)
-    assert offered == ['1080p • 6.8 Mbps', '720p60 • 4.5 Mbps', '144p • 290 kbps']
-    assert ok and li.path == 'http://127.0.0.1:50152/hls/abcdefghijk.m3u8'
-    with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
-        served = handle.read()
-    assert 'itag/300' in served and 'itag/301' not in served
-    assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/audio/index.m3u8"' in served
 
 
 KORE = 'plugin://plugin.video.youtube/play/?video_id=abcdefghijk'  # a path of earlier versions, as Kore sends
@@ -1153,7 +1030,6 @@ def test_the_add_ons_own_playlist_path_is_not_resumed(monkeypatch):
     monkeypatch.setitem(xbmcgui._PROPERTIES, playback.PROPERTY, '')
     assert queued('?list=PLx&v=b') == (['a', 'b', 'c'], 1)
     assert xbmcgui.Window(10000).getProperty(playback.PROPERTY) == ''
-
 
 
 class UntitledApi(PlayerApi):
@@ -1339,8 +1215,6 @@ def test_incognito_play_leaves_the_watch_history_and_watch_later_alone(monkeypat
     for value in ('true', '1'):
         xbmcplugin.RESOLVED.clear()
         assert published(monkeypatch, '&wl=1&incognito=' + value) == []  # nothing to tell it
-        pending = json.loads(xbmcgui.Window(10000).getProperty(overlay.PENDING_PROPERTY))
-        assert pending.get('incognito') is True
 
 
 def test_incognito_play_still_asks_for_a_rating_when_that_is_on(monkeypatch):
@@ -1380,7 +1254,6 @@ def test_play_live_uses_hls_from_the_live_edge(monkeypatch):
             'videoDetails': {'videoId': 'abcdefghijk', 'isLive': True}}
     ok, li = play(PlayerApi(resp), monkeypatch)
     assert ok and li.path.endswith('x.m3u8') and li.mime == 'application/vnd.apple.mpegurl'
-    assert li.properties['inputstream.adaptive.manifest_type'] == 'hls'
     assert 'inputstream.adaptive.play_timeshift_buffer' not in li.properties
     assert li.properties['inputstream.adaptive.stream_selection_type'] == 'fixed-res'
 
@@ -2077,7 +1950,7 @@ def test_library_starts_with_your_videos_when_signed_in(monkeypatch):
     run('browse', '?id=FElibrary').dispatch()
     url, li, folder = xbmcplugin.ITEMS[0]
     assert folder and url == router.url_for('browse', id='FEmy_videos', title='str30331')
-    assert li.getProperty('SpecialSort') == 'top'
+    assert li.getProperty('SpecialSort') == ''  # first, but sorted with the others (#1740)
     assert ('str30106', 'RunPlugin(%s)' % router.url_for('pin', id='FEmy_videos', title='str30331', label=30331)) \
         in li.context_menu
     xbmcplugin.reset()
@@ -2178,6 +2051,54 @@ def test_without_a_handle_your_videos_keeps_youtubes_message(monkeypatch):
 def _playlist(playlist_id, channel_id):
     return {'kind': 'playlist', 'title': playlist_id, 'thumb': '', 'channel_id': channel_id,
             'target': {'type': 'browse', 'browse_id': 'VL' + playlist_id}}
+
+
+def test_librarys_playlists_row_opens_the_whole_playlists_page():
+    """#1735: YouTube gives Library's Playlists row no page of its own, so it listed only its few playlists, without
+    the Owned and Saved folders the playlists_page setting puts on the account's Playlists page."""
+    row = {'title': 'Playlists', 'items': [_playlist('PLa', 'UCme'), _playlist('LL', 'UCme')], 'endpoint': None,
+           'continuation': None, 'shorts': False}
+    assert router._shelf_page({'ep': 'browse', 'id': 'FElibrary'}, row) == (router.PLAYLISTS_PAGE, None)
+    assert router._shelf_page({'ep': 'browse', 'id': 'UCother'}, row) is None  # a channel's Playlists row
+    assert router._shelf_page({'ep': 'browse', 'id': 'FElibrary', 'ctoken': 'x'}, row) is None
+
+
+def test_the_channel_menu_setting_leaves_entries_out_of_channels_menus_only(monkeypatch):
+    """#1738: as menu_hidden does for videos' menus."""
+    monkeypatch.setitem(xbmcaddon.SETTINGS, router.CHANNEL_MENU_SETTING, 'local_feeds|favourite|nonsense')
+    hidden = router.hidden_channel_menu_entries()
+    assert hidden == {'local_feeds', 'favourite'}
+    channel = {'kind': 'channel', 'title': 'C', 'thumb': '', 'channel': '',
+               'target': {'type': 'browse', 'browse_id': 'UCc'}}
+    labels = [label for label, _ in router._folder_menu(channel, set(), set(), favourite_keys=set(), hidden=hidden)]
+    assert labels == ['str30106', 'str30266', 'str30290']
+    playlist = dict(_playlist('PLa', 'UCme'), channel='Me')
+    labels = [label for label, _ in router._folder_menu(playlist, favourite_keys=set(), hidden=hidden)]
+    assert 'str30376' in labels  # a playlist keeps Add to favourites
+
+
+def test_every_channel_menu_entry_has_a_setting_option():
+    import os
+    import xml.etree.ElementTree as ET
+    path = os.path.join(os.path.dirname(router.__file__), '..', '..', 'settings.xml')
+    setting = next(s for s in ET.parse(path).getroot().iter('setting') if s.get('id') == router.CHANNEL_MENU_SETTING)
+    assert tuple(o.text for o in setting.iter('option')) == router.CHANNEL_MENU_ENTRIES
+
+
+def test_the_main_menu_ends_with_settings_unless_left_out(monkeypatch):
+    """#1739: Settings was only in the TV interface's rail and Kodi's add-on information."""
+    monkeypatch.setattr(router.Plugin, 'menu_entries', lambda self: ([], []))
+    xbmcaddon.SETTINGS.update(show_tv_interface=False, show_accounts=False, show_settings=True)
+    run('').dispatch()
+    assert [url for url, _, _ in xbmcplugin.ITEMS] == [router.url_for('settings')]
+    xbmcaddon.SETTINGS['show_settings'] = False
+    xbmcplugin.reset()
+    run('').dispatch()
+    assert xbmcplugin.ITEMS == []
+    opened = []
+    monkeypatch.setattr(router.kodi.ADDON, 'openSettings', lambda: opened.append(True), raising=False)
+    run('settings').dispatch()
+    assert opened == [True]
 
 
 def test_saved_playlists_offer_remove_from_library_and_own_ones_dont():

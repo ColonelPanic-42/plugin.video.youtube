@@ -119,7 +119,9 @@ def test_merge_conflict_aborts_without_commit_or_validation(monkeypatch):
 
 
 def test_validation_failure_aborts_merge_before_commit(monkeypatch):
-    run = runner_for()
+    run = runner_for({
+        ('git', 'merge-base', 'HEAD', 'upstream-commit'): completed('merge-base', stdout='base\n'),
+    })
 
     def fail_validation(*_):
         raise sync.SyncError('tests failed')
@@ -132,6 +134,8 @@ def test_validation_failure_aborts_merge_before_commit(monkeypatch):
 
     commands = [call[0] for call in run.calls]
     assert commands == [
+        ('git', 'merge-base', 'HEAD', 'upstream-commit'),
+        ('git', 'diff', '--name-only', 'base', 'upstream-commit', '--') + sync.FORK_CONTROLLED_PATHS,
         ('git', 'merge', '--no-ff', '--no-commit', 'upstream-commit'),
         ('git', 'diff', '--name-only', '--diff-filter=U'),
         ('git', 'diff', '--name-only', '--diff-filter=U'),
@@ -150,6 +154,42 @@ def test_successful_merge_commits_after_validation(monkeypatch):
     assert events == ['validate']
     assert run.calls[-1][0] == (
         'git', 'commit', '--allow-empty', '-m', 'Backport upstream release v1\n\nUpstream-Commit: upstream-commit')
+
+
+def test_upstream_controlled_changes_scopes_diff_to_fork_owned_paths():
+    diff = ('git', 'diff', '--name-only', 'base', 'upstream-commit', '--') + sync.FORK_CONTROLLED_PATHS
+    run = runner_for({
+        ('git', 'merge-base', 'HEAD', 'upstream-commit'): completed('merge-base', stdout='base\n'),
+        diff: completed('diff', stdout='.github/workflows/ci.yml\nREADME.md\n'),
+    })
+
+    assert sync.upstream_controlled_changes(run, 'upstream-commit') == [
+        '.github/workflows/ci.yml', 'README.md']
+    assert [call[0] for call in run.calls] == [('git', 'merge-base', 'HEAD', 'upstream-commit'), diff]
+
+
+def test_commit_merge_records_fork_owned_upstream_changes():
+    run = runner_for()
+
+    sync.commit_merge(run, release('v1'), 'upstream-commit', ['README.md'])
+
+    message = run.calls[-1][0][-1]
+    assert 'Fork-owned upstream files changed; review for manual backports:' in message
+    assert '- README.md' in message
+
+
+def test_report_upstream_controlled_changes_warns_without_failing(capsys, monkeypatch):
+    monkeypatch.delenv('GITHUB_ACTIONS', raising=False)
+    sync.report_upstream_controlled_changes(release('v1'), ['README.md'])
+
+    assert 'warning: upstream changed fork-owned files in v1' in capsys.readouterr().out
+
+
+def test_report_upstream_controlled_changes_uses_github_actions_warning(capsys, monkeypatch):
+    monkeypatch.setenv('GITHUB_ACTIONS', 'true')
+    sync.report_upstream_controlled_changes(release('v1'), ['README.md'])
+
+    assert '::warning::upstream changed fork-owned files in v1' in capsys.readouterr().out
 
 
 def test_tag_and_push_replaces_stale_local_upstream_tag_and_pushes_atomically():
@@ -240,6 +280,14 @@ def test_create_release_copies_upstream_title_notes_and_prerelease_flag():
     assert '--title' in command and 'Upstream title' in command
     assert '--prerelease' in command
     assert notes == ['Nexus backport of upstream `v1`, built and validated in this fork.\n\n---\n\nupstream notes']
+
+
+def test_release_notes_list_fork_owned_upstream_changes_for_review():
+    notes = sync.release_notes(release('v1', body='upstream notes'), controlled_paths=['README.md'])
+
+    assert 'upstream notes' in notes
+    assert '## Fork-owned upstream files changed' in notes
+    assert '- `README.md`' in notes
 
 
 def test_publish_release_skips_when_expected_asset_already_exists(monkeypatch):
@@ -576,12 +624,20 @@ def test_publish_validated_sync_uses_exact_validated_entry(monkeypatch):
     monkeypatch.setattr(sync, 'fork_release_state', lambda *_: None)
     monkeypatch.setattr(sync, 'fork_tag_exists', lambda *_: False)
     monkeypatch.setattr(sync, 'upstream_commit_incorporated', lambda _run, commit: commit == 'commit-v0')
-    monkeypatch.setattr(sync, 'merge_validated_release', lambda _run, _item, actual: events.append(('merge', actual)))
+    def merged(_run, _item, actual):
+        events.append(('merge', actual))
+        return ['README.md']
+
+    def published(*_args, **kwargs):
+        events.append(('publish', kwargs.get('controlled_paths')))
+        return True
+
+    monkeypatch.setattr(sync, 'merge_validated_release', merged)
     monkeypatch.setattr(sync, 'tag_and_push', lambda *_args, **kwargs: events.append('push'))
-    monkeypatch.setattr(sync, 'publish_release', lambda *_args, **kwargs: events.append('publish') or True)
+    monkeypatch.setattr(sync, 'publish_release', published)
 
     assert sync.publish_validated_sync(payload, run=lambda args, cwd=None: completed(args)) == 1
-    assert events == [('merge', entry), 'push', 'publish']
+    assert events == [('merge', entry), 'push', ('publish', ['README.md'])]
 
 
 def test_publish_validated_sync_rejects_a_moved_upstream_tag(monkeypatch):
@@ -675,6 +731,23 @@ def test_merge_tree_uncontrolled_conflict_leaves_worktree_unchanged(monkeypatch,
 
     assert (repo / 'conflicted.txt').read_text(encoding='utf-8') == 'fork\n'
     assert git('status', '--porcelain').stdout == before_status
+
+
+def test_controlled_conflict_is_not_reported_or_normalized_when_real_conflict_aborts(monkeypatch):
+    run = runner_for({
+        ('git', 'merge', '--no-ff', '--no-commit', 'upstream-commit'): completed('merge', 1, stderr='conflict'),
+        ('git', 'diff', '--name-only', '--diff-filter=U'): completed(
+            'diff', stdout='content.txt\n.github/workflows/ci.yml\n'),
+    })
+    normalized = []
+    monkeypatch.setattr(sync, 'normalize_fork_controlled_paths', lambda *_: normalized.append(True))
+
+    with pytest.raises(sync.SyncError) as error:
+        sync.prepare_merge(run, release('v1'), 'upstream-commit')
+
+    assert 'content.txt' in str(error.value)
+    assert '.github/workflows/ci.yml' not in str(error.value)
+    assert normalized == []
 
 
 def test_merge_validated_release_recreates_exact_tree(monkeypatch):
@@ -812,6 +885,16 @@ def test_validate_sync_reports_releases_validated_before_a_later_failure(monkeyp
     assert [entry['tag'] for entry in entries] == ['v2']
 
 
+def test_sync_workflow_runs_after_master_pushes_and_on_schedule():
+    workflow_path = os.path.join(ROOT, '.github', 'workflows', 'sync-upstream-release.yml')
+    with open(workflow_path, encoding='utf-8') as handle:
+        workflow = handle.read()
+
+    assert '  push:\n    branches: [master]\n' in workflow
+    assert '  schedule:\n' in workflow
+    assert '  workflow_dispatch:\n' in workflow
+
+
 def test_workflow_publish_job_can_use_outputs_from_a_failed_validation_job():
     workflow_path = os.path.join(ROOT, '.github', 'workflows', 'sync-upstream-release.yml')
     with open(workflow_path, encoding='utf-8') as handle:
@@ -946,6 +1029,12 @@ def test_merge_validated_release_preserves_true_upstream_parent(monkeypatch, tmp
     assert parents[0] == pre_merge_head
     assert parents[1] == upstream_commit
     assert git('write-tree').stdout.strip() == validated_tree
+
+
+def test_fork_owned_release_files_are_controlled():
+    for path in ('README.md', 'docs/FORK.md', 'scripts/package.py', 'tests/test_package.py',
+                 'tests/test_patch_release.py', 'tests/test_sync_upstream_release.py'):
+        assert path in sync.FORK_CONTROLLED_PATHS
 
 
 def test_incorporation_accepts_explicit_fork_merge_without_trailer():

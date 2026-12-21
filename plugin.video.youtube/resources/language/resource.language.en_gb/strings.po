@@ -273,7 +273,7 @@ msgid "Main menu updated"
 msgstr ""
 
 msgctxt "#30120"
-msgid "No playable streams were found for this video"
+msgid "No playable streams were found for this video."
 msgstr ""
 
 msgctxt "#30121"
@@ -289,11 +289,11 @@ msgid "Signed out"
 msgstr ""
 
 msgctxt "#30124"
-msgid "This page is empty"
+msgid "This page is empty."
 msgstr ""
 
 msgctxt "#30125"
-msgid "Sign in to see this page"
+msgid "Sign in to see this page."
 msgstr ""
 
 msgctxt "#30126"
@@ -313,7 +313,7 @@ msgid "Request failed: %s"
 msgstr ""
 
 msgctxt "#30130"
-msgid "Code expired, try again"
+msgid "Code expired, try again."
 msgstr ""
 
 msgctxt "#30131"
@@ -321,7 +321,7 @@ msgid "Account %s"
 msgstr ""
 
 msgctxt "#30132"
-msgid "Signed-in account no longer valid, sign in again"
+msgid "Signed-in account no longer valid, sign in again."
 msgstr ""
 
 msgctxt "#30133"
@@ -333,19 +333,19 @@ msgid "Channels"
 msgstr ""
 
 msgctxt "#30135"
-msgid "YouTube is busy right now, try again in a moment"
+msgid "YouTube is busy right now, try again in a moment."
 msgstr ""
 
 msgctxt "#30136"
-msgid "YouTube couldn't open this page"
+msgid "YouTube couldn't open this page."
 msgstr ""
 
 msgctxt "#30137"
-msgid "YouTube isn't responding, try again later"
+msgid "YouTube isn't responding, try again later."
 msgstr ""
 
 msgctxt "#30138"
-msgid "Can't reach YouTube, check the network connection"
+msgid "Can't reach YouTube, check the network connection."
 msgstr ""
 
 msgctxt "#30139"
@@ -377,7 +377,7 @@ msgid "Local port for the add-on's background service, which serves video manife
 msgstr ""
 
 msgctxt "#30146"
-msgid "Port %d is in use, using %d"
+msgid "Port %d is in use, using %d."
 msgstr ""
 
 msgctxt "#30150"
@@ -417,7 +417,7 @@ msgid "Cleared: %s"
 msgstr ""
 
 msgctxt "#30159"
-msgid "Nothing to clear"
+msgid "Nothing to clear."
 msgstr ""
 
 msgctxt "#30160"
@@ -497,7 +497,7 @@ msgid "As sent by YouTube"
 msgstr ""
 
 msgctxt "#30183"
-msgid "YouTube wants to confirm you're not a bot. This mostly happens on a VPN; try playing with Kodi left out of the VPN"
+msgid "YouTube wants to confirm you're not a bot. This mostly happens on a VPN; try playing with Kodi left out of the VPN."
 msgstr ""
 
 msgctxt "#30184"
@@ -846,7 +846,7 @@ msgid "Unsubscribed from %s"
 msgstr ""
 
 msgctxt "#30270"
-msgid "Couldn't change the subscription"
+msgid "Couldn't change the subscription."
 msgstr ""
 
 msgctxt "#30271"
@@ -882,7 +882,7 @@ msgid "Remove from playlist"
 msgstr ""
 
 msgctxt "#30279"
-msgid "This account has no playlists of its own"
+msgid "This account has no playlists of its own."
 msgstr ""
 
 msgctxt "#30280"
@@ -894,7 +894,7 @@ msgid "Removed from the playlist"
 msgstr ""
 
 msgctxt "#30282"
-msgid "Couldn't change the playlist"
+msgid "Couldn't change the playlist."
 msgstr ""
 
 msgctxt "#30283"
@@ -918,11 +918,11 @@ msgid "Added %d channels"
 msgstr ""
 
 msgctxt "#30288"
-msgid "No new channels in that file"
+msgid "No new channels in that file."
 msgstr ""
 
 msgctxt "#30289"
-msgid "Couldn't read that file"
+msgid "Couldn't read that file."
 msgstr ""
 
 msgctxt "#30290"
@@ -934,7 +934,7 @@ msgid "Remove from local subscriptions"
 msgstr ""
 
 msgctxt "#30292"
-msgid "Added %s to local subscriptions"
+msgid "Added %s to local subscriptions."
 msgstr ""
 
 msgctxt "#30293"
@@ -1011,7 +1011,7 @@ msgid "Newest first"
 msgstr ""
 
 msgctxt "#30314"
-msgid "This video has no comments to show"
+msgid "This video has no comments to show."
 msgstr ""
 
 msgctxt "#30315"
@@ -1095,7 +1095,7 @@ msgid "Remove from library"
 msgstr ""
 
 msgctxt "#30335"
-msgid "Removed from your library"
+msgid "Removed from your library."
 msgstr ""
 
 msgctxt "#30336"
@@ -1135,7 +1135,7 @@ msgid "Play from the start"
 msgstr ""
 
 msgctxt "#30345"
-msgid "Nothing from YouTube is playing"
+msgid "Nothing from YouTube is playing."
 msgstr ""
 
 msgctxt "#30346"
@@ -1259,27 +1259,27 @@ msgid "Live chat"
 msgstr ""
 
 msgctxt "#30376"
-msgid "Add to favourites"
+msgid "Add to local favourites"
 msgstr ""
 
 msgctxt "#30377"
-msgid "Remove from favourites"
+msgid "Remove from local favourites"
 msgstr ""
 
 msgctxt "#30378"
-msgid "Favourites"
+msgid "Local favourites"
 msgstr ""
 
 msgctxt "#30379"
-msgid "No favourites yet. Add channels, playlists and videos from their menus."
+msgid "No local favourites yet. Add channels, playlists and videos from their menus."
 msgstr ""
 
 msgctxt "#30380"
-msgid "%s added to favourites"
+msgid "%s added to local favourites."
 msgstr ""
 
 msgctxt "#30381"
-msgid "Add to or remove from favourites"
+msgid "Add to or remove from local favourites"
 msgstr ""
 
 msgctxt "#30382"
@@ -1299,15 +1299,15 @@ msgid "Import version 7's bookmarks"
 msgstr ""
 
 msgctxt "#30389"
-msgid "Version 7 kept bookmarks per account. Its bookmarked channels go into the local subscriptions, its bookmarked videos and playlists into the favourites. Ones already there aren't added again."
+msgid "Version 7 kept bookmarks per account. Its bookmarked channels go into the local subscriptions, its bookmarked videos and playlists into the local favourites. Ones already there aren't added again."
 msgstr ""
 
 msgctxt "#30390"
-msgid "No bookmarks from version 7 found"
+msgid "No bookmarks from version 7 found."
 msgstr ""
 
 msgctxt "#30391"
-msgid "Added %d channels to the local subscriptions and %d favourites"
+msgid "Added %d channels to the local subscriptions and %d videos/playlists to the local favourites."
 msgstr ""
 
 msgctxt "#30392"
@@ -1319,15 +1319,15 @@ msgid "The newest uploads of the channels followed here, newest first."
 msgstr ""
 
 msgctxt "#30385"
-msgid "No uploads found for the channels followed here"
+msgid "No uploads found for the channels followed here."
 msgstr ""
 
 msgctxt "#30386"
-msgid "Read %d of %d channels so far: the rest come in the background"
+msgid "Read %d of %d channels so far: the rest come in the background."
 msgstr ""
 
 msgctxt "#30393"
-msgid "Members-only videos can't be played in this add-on yet, even for members"
+msgid "Members-only videos can't be played in this add-on yet, even for members."
 msgstr ""
 
 msgctxt "#30394"
@@ -1339,7 +1339,7 @@ msgid "Play with InputStream SABR"
 msgstr ""
 
 msgctxt "#30396"
-msgid "Play videos through the InputStream SABR add-on, which plays YouTube's own streaming (SABR) and picks the quality as it plays, within the quality, codec and audio settings above. Live streams, Audio only, Choose quality and video sent through the proxy still play with InputStream Adaptive. Needs InputStream SABR installed."
+msgid "Play videos through the InputStream SABR add-on, which plays YouTube's own streaming (SABR) and picks the quality as it plays, within the quality, codec and audio settings above. Audio only, Choose quality and video sent through the proxy still play with InputStream Adaptive; live streams follow the Live streams setting. Needs InputStream SABR installed."
 msgstr ""
 
 msgctxt "#30397"
@@ -1355,7 +1355,7 @@ msgid "DASH, with the last hours to rewind"
 msgstr ""
 
 msgctxt "#30400"
-msgid "How live streams play. YouTube's HLS keeps only the last half minute, so a live stream can't be rewound and Play from start barely goes back. DASH keeps up to the last four hours: rewind, and Play from start from there. HLS plays if DASH can't be set up (or through a proxy)."
+msgid "How live streams play. YouTube's HLS keeps only the last half minute, so a live stream can't be rewound and Play from start barely goes back. DASH keeps up to the last four hours: rewind, and Play from start from there. HLS plays if DASH can't be set up (or through a proxy). InputStream SABR plays YouTube's own streaming at the best quality the quality and codec settings allow, with VP9 up to 1440p and 4K where the stream has it (HLS stops at 1080p H.264), and rewinds as far as YouTube keeps; Play from start still plays HLS. It needs InputStream SABR installed, else HLS plays."
 msgstr ""
 
 msgctxt "#30401"
@@ -1504,4 +1504,28 @@ msgstr ""
 
 msgctxt "#30437"
 msgid "Ask each time"
+msgstr ""
+
+msgctxt "#30438"
+msgid "InputStream SABR, at the best quality"
+msgstr ""
+
+msgctxt "#30439"
+msgid "Leave out of channels' menus"
+msgstr ""
+
+msgctxt "#30440"
+msgid "The add-on's entries to leave out of channels' context menus. Kodi's own entries stay."
+msgstr ""
+
+msgctxt "#30441"
+msgid "Show Settings in the main menu"
+msgstr ""
+
+msgctxt "#30442"
+msgid "Also in the TV interface"
+msgstr ""
+
+msgctxt "#30443"
+msgid "Leave the same entries out of a video's menu in the TV interface."
 msgstr ""

@@ -43,6 +43,10 @@ VIDEO_PROPERTY = 'plugin.video.youtube.video_id'
 PENDING_PROPERTY = 'youtube.overlay_pending'
 LIVE_PROPERTY = 'plugin.video.youtube.live'
 LIKE_PROPERTY = 'plugin.video.youtube.like_status'  # see rating.publish
+# The playing video's facts (see router.fact_properties), each as a Home window property named after it:
+# plugin.video.youtube.views and so on. Kodi has no infolabel for the playing item's own properties.
+FACTS = ('subscribers', 'views', 'likes', 'published', 'upload_date')
+FACT_PROPERTY = 'plugin.video.youtube.%s'
 COMMENTS, RELATED, REPLIES, CHAT = 'comments', 'related', 'replies', 'chat'
 NEWEST_COMMENTS = 'comments_newest'  # the comments, newest first: the order button's other order
 TAB_BUTTONS = {COMMENTS: 101, RELATED: 102, CHAT: 104}
@@ -52,6 +56,8 @@ CHAT_LIST = 51  # a live stream's chat: shorter rows than the other lists'
 CHAT_KEEP = 200  # messages the chat list holds; older ones go
 CHAT_RETRY = 10  # seconds before a chat read that failed is tried again
 CLOSE_ACTIONS = (9, 10, 92)  # parent dir, previous menu, back
+FOCUS_STEP = 10  # ms between looks at whether a control to focus shows yet
+FOCUS_TRIES = 50  # how many looks before it's focused anyway (half a second)
 TAB_STEPS = {1: -1, 2: 1}  # Left and Right in the list: the tab before or after
 # The overlay_button setting: which remote button opens the overlay in full screen video.
 KEYMAP_SETTING = 'overlay_button'
@@ -77,12 +83,15 @@ def playing_live():
     return bool(xbmcgui.Window(10000).getProperty(LIVE_PROPERTY))
 
 
-def expect(video_id, path, live=False, preview=None, incognito=False):
+def expect(video_id, path, live=False, preview=None, facts=None, incognito=False):
     """From the plugin, as it hands Kodi a video's streams: name the video once it plays from `path`. `preview` is
-    its storyboard for seek previews (see seekpreview.board), when it has one."""
+    its storyboard for seek previews (see seekpreview.board), when it has one; `facts` its facts for skins (see
+    FACTS). `incognito` leaves the account's watch history alone."""
     pending = {'v': video_id, 'path': path, 'live': live}
     if preview:
         pending['preview'] = preview
+    if facts:
+        pending['facts'] = facts
     if incognito:
         pending['incognito'] = True
     xbmcgui.Window(10000).setProperty(PENDING_PROPERTY, json.dumps(pending))
@@ -93,6 +102,16 @@ def _forget_playing():
     window.clearProperty(VIDEO_PROPERTY)
     window.clearProperty(LIVE_PROPERTY)
     window.clearProperty(LIKE_PROPERTY)
+    _publish_facts(window, {})
+
+
+def _publish_facts(window, facts):
+    """Set the playing video's facts (see FACTS) as Home window properties, clearing those it hasn't got."""
+    for name in FACTS:
+        if facts.get(name):
+            window.setProperty(FACT_PROPERTY % name, facts[name])
+        else:
+            window.clearProperty(FACT_PROPERTY % name)
 
 
 class NowPlaying(xbmc.Player):
@@ -118,6 +137,7 @@ class NowPlaying(xbmc.Player):
             new = window.getProperty(VIDEO_PROPERTY) != wanted['v']  # not the same video's streams starting again
             window.setProperty(VIDEO_PROPERTY, wanted['v'])
             window.setProperty(LIVE_PROPERTY, '1' if wanted.get('live') else '')
+            _publish_facts(window, wanted.get('facts') or {})
             if new:
                 window.clearProperty(LIKE_PROPERTY)
                 if self.started:
@@ -279,9 +299,9 @@ class OverlayWindow(xbmcgui.WindowXML):
         self.setProperty('empty', '' if self.chat_items else '1')
         if self.chat_items:
             listing.selectItem(max(0, min(selected, len(self.chat_items) - 1)))
-            self.setFocusId(CHAT_LIST)
+            self._focus(CHAT_LIST)
         else:
-            self.setFocusId(TAB_BUTTONS[CHAT])
+            self._focus(TAB_BUTTONS[CHAT])
 
     def _add_chat(self, items):
         """From the ChatFeed: a read's messages. The list follows them while it's on its last message; otherwise
@@ -321,9 +341,19 @@ class OverlayWindow(xbmcgui.WindowXML):
         self.setProperty('empty', '' if view.items else '1')
         if view.items:
             listing.selectItem(min(view.position, len(view.items) - 1))
-            self.setFocusId(LIST)
+            self._focus(LIST)
         else:
-            self.setFocusId(TAB_BUTTONS[self.tab])
+            self._focus(TAB_BUTTONS[self.tab])
+
+    def _focus(self, control_id):
+        """Move the focus to a control once Kodi shows it. The lists show by the tab property, which Kodi reads on its
+        next frame, and focusing one in the same moment the property was set did nothing: after switching back to
+        Live chat, nothing had the focus until its next read, some ten seconds later (#1742)."""
+        for _ in range(FOCUS_TRIES):
+            if xbmc.getCondVisibility('Control.IsVisible(%d)' % control_id):
+                break
+            xbmc.sleep(FOCUS_STEP)
+        self.setFocusId(control_id)
 
     def _loading(self, load):
         self.setProperty('busy', '1')

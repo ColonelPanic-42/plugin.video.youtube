@@ -6,19 +6,28 @@ A player response carries a SABR address (streamingData.serverAbrStreamingUrl) b
 addresses. With the sabr_playback setting on and inputstream.sabr installed, a video plays from that
 address: the ListItem names the formats inputstream.sabr may choose among, by the same settings that build
 the DASH manifest (Maximum quality, Video codec, HDR, Audio formats, Surround), and it picks the quality as
-it plays. Live streams, Audio only, Choose quality and external players keep to the DASH and HLS paths.
+it plays. Audio only, Choose quality and external players keep to the DASH and HLS paths.
+
+SABR plays from the Android client's response, whichever client answered first: YouTube asks the visionOS
+client's SABR stream for a PO token half a minute in, and the Android client's for none (see
+router.SABR_CLIENT and router.Plugin._sabr_response).
+
+Live streams play through it when the Live streams setting picks inputstream.sabr (not by the sabr_playback
+setting): YouTube's live HLS stops at 1080p H.264, while SABR carries the VP9 formats, 1440p and up where the
+stream has them, which the Android client's live formats include. A live stream plays at one quality, the
+best the settings allow (see best_video), as its HLS plays at a fixed resolution: at the live edge YouTube sends
+each segment as it's made, which says nothing of the connection's speed, so inputstream.sabr adapting a live
+stream stayed on its first format, or dropped to a lower one on a reply that had waited for the encoder. Play
+from start keeps to inputstream.adaptive: inputstream.sabr starts a live stream at its live edge.
 
 A SABR address expires a few hours after its player response, and YouTube can ask for a fresh one at any
 time: inputstream.sabr then GETs the service's /sabr/<video id>/<client> (see reload_address), which asks
 the same client again and answers with the new address (see reload_reply).
 
-When the app clients' direct media is refused, their own SABR session can still be unprotected, so the router
-tries it even without the sabr_playback setting. When the app clients refuse a video altogether, a signed-in
-viewer's video can still play from the TV player, whose streams are SABR only and whose addresses carry n;
-inputstream.sabr 21.1.0 and later solve it, given the TV player script's address (player_url; see solves_n and
-router.Plugin._tv_fallback). That needs only inputstream.sabr installed, not the sabr_playback setting: it
-plays what wouldn't play at all. inputstream.sabr fetches the media itself, so SABR playback stays off while
-video is relayed through the add-on's proxy."""
+When the app clients refuse a video, a signed-in viewer's video can still play from the TV player, whose
+streams are SABR only and whose addresses carry n; inputstream.sabr 21.1.0 and later solve it, given the TV
+player script's address (player_url; see solves_n and router.Plugin._tv_fallback). That needs only
+inputstream.sabr installed, not the sabr_playback setting: it plays what wouldn't play at all."""
 import re
 import urllib.parse
 
@@ -98,6 +107,11 @@ def audios(formats, families=mpd.SUPPORTED_AUDIO, surround=True):
     """The audio formats to offer: mpd's choice, less those SABR refuses, with or without a direct address."""
     return [f for f in mpd.select_audio(formats, families, surround, direct=False)
             if f['itag'] not in NOT_OVER_SABR]
+
+
+def best_video(offered):
+    """The video format a live stream plays at: the tallest offered, the cheapest of those."""
+    return max(offered, key=lambda f: (f.get('height', 0), -f.get('bitrate', 0)))
 
 
 def start_video(offered):
