@@ -84,10 +84,12 @@ If the release content is already incorporated but the fork tag or release is mi
 backfills the missing pieces; this also bootstraps the first release for the already-synced upstream baseline.
 
 Upstream changes are applied as real merge commits preserving upstream parents, so the repository's ahead/behind
-relationship with upstream remains meaningful. Immediately after merging, `.github/workflows`, `.gitea`,
-`scripts/package.py`, `scripts/patch_release.py` and `scripts/sync_upstream_release.py` are reset to the
-fork version: upstream changes to those automation files remain in the upstream side of the history but are not adopted in the final tree. Each merge commit
-also records an `Upstream-Commit:` trailer for human traceability.
+relationship with upstream remains meaningful. Immediately after merging, `.github/workflows`, `.gitea`, `README.md`,
+`scripts/package.py`, `scripts/patch_release.py`, `scripts/sync_upstream_release.py`, and the fork-owned packaging and
+release-automation tests are reset to the fork version: upstream changes to those files remain in the upstream side of
+the history but are not adopted in the final tree. When upstream changes them, synchronization emits a workflow
+warning and records the paths in the merge commit and GitHub release notes for manual backport review. Each merge
+commit also records an `Upstream-Commit:` trailer for human traceability.
 
 Because upstream workflow-writing commits become reachable from this fork, pushing a release that contains such commits
 requires a workflow-capable token. The workflow uses the optional `UPSTREAM_SYNC_TOKEN` repository secret when present
