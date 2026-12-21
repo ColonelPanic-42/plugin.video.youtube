@@ -2104,10 +2104,11 @@ class Plugin(pages.Pages):
                     resp, client = candidate_resp, candidate_client
                     break
         if li is None and live and client is not TV:
-            for candidate_resp, candidate_client in candidates:
-                if candidate_resp.get('streamingData', {}).get('hlsManifestUrl'):
-                    resp, client = candidate_resp, candidate_client
-                    break
+            hls_candidates = [candidate for candidate in candidates
+                              if candidate[0].get('streamingData', {}).get('hlsManifestUrl')]
+            if hls_candidates:
+                resp, client = next((candidate for candidate in hls_candidates if not _demuxed_hls(candidate[0])),
+                                    hls_candidates[0])
             resp, client = self._muxed_live(video_id, resp, client)
         if li is None and refused is not None:
             kodi.log('the TV player streams are unusable for %s; trying the refused app streams' % video_id)

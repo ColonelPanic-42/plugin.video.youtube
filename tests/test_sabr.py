@@ -655,6 +655,23 @@ def test_a_live_stream_falls_back_to_android_hls_when_neither_sabr_response_is_p
     assert ok and li.path == LIVE_HLS and li.properties['inputstream'] == 'inputstream.adaptive'
 
 
+def test_a_live_stream_prefers_a_muxed_hls_fallback_over_androids_demuxed_one(monkeypatch, live_sabr):
+    muxed_hls = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/muxed.m3u8'
+    demuxed_hls = 'https://manifest.googlevideo.com/api/manifest/hls_variant/demuxed/1/id/demuxed.m3u8'
+    first = live([], APPLE_LIVE_SABR)
+    first['streamingData']['hlsManifestUrl'] = muxed_hls
+    android = live([], ANDROID_LIVE_SABR)
+    android['streamingData']['hlsManifestUrl'] = demuxed_hls
+
+    class Api(LiveApi):
+        pass
+    Api.first = first
+    Api.android = android
+
+    ok, li = play_live(monkeypatch, Api())
+    assert ok and li.path == muxed_hls and li.properties['inputstream'] == 'inputstream.adaptive'
+
+
 @pytest.mark.parametrize('why', ['hls setting', 'only the videos setting', 'not installed', 'play from start',
                                  'video relay', 'no sabr address'])
 def test_otherwise_a_live_stream_plays_its_hls_with_inputstream_adaptive(monkeypatch, live_sabr, why):
