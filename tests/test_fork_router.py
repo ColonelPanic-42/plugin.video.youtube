@@ -152,6 +152,36 @@ def test_play_hls_fallback_caps_the_master_at_maximum_quality(monkeypatch):
     assert 'itag/300' in served and 'itag/91' in served  # 720p and 144p remain adaptive
 
 
+def test_live_hls_fallback_keeps_preferred_audio_and_low_resolution_cap(monkeypatch):
+    """Live fallback HLS still uses ISA, but its playlist copy keeps the same fork filtering as videos."""
+    from resources.lib.youtube import kodi
+    url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8'
+    master = '\n'.join([
+        '#EXTM3U',
+        '#EXT-X-MEDIA:URI="ar.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="ar",NAME="Arabic - dubbed-auto"',
+        '#EXT-X-MEDIA:URI="en.m3u8",TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en-US",NAME="English - original"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=1920x1080,AUDIO="a"',
+        'high.m3u8',
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144,AUDIO="a"',
+        'low.m3u8',
+    ])
+    monkeypatch.setitem(xbmcaddon.SETTINGS, 'max_quality', 240)
+    resp = {'streamingData': {'hlsManifestUrl': url},
+            'videoDetails': {'videoId': 'abcdefghijk', 'isLive': True}}
+    client = dict({'ua': 'Test UA/1.0'}, **{mediaprobe.PREFER_HLS: True})
+    ok, li = play(PlayerApi(resp, client=client), monkeypatch,
+                  reads=lambda u, headers=None, **kw: (200, master.encode()))
+    assert ok and li.path == 'http://127.0.0.1:50152/hls/abcdefghijk.m3u8'
+    assert li.properties['inputstream'] == 'inputstream.adaptive'
+    assert li.properties['inputstream.adaptive.manifest_type'] == 'hls'
+    assert li.properties['inputstream.adaptive.stream_selection_type'] == 'fixed-res'
+    with open(kodi.temp_file('abcdefghijk.m3u8'), encoding='utf-8') as handle:
+        served = handle.read()
+    assert 'ar.m3u8' not in served and 'high.m3u8' not in served
+    assert 'URI="https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/en.m3u8"' in served
+    assert 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/low.m3u8' in served
+
+
 def test_play_choose_quality_uses_hls_variants_when_direct_media_is_untrusted(monkeypatch):
     from test_hls import MASTER
     from test_mpd import FORMATS

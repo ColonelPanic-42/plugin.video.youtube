@@ -2066,7 +2066,7 @@ class Plugin(pages.Pages):
         resp, client, player_url, li = self._playback_fallback.sabr_route(video_id, resp, client, player_url)
         live = _is_live(resp)
         if li is None and player_url is None:
-            li = self._playback_fallback.adaptive_item(video_id, resp, client, live)
+            li = self._adaptive_item(video_id, resp, client, live)
         if li is False:  # the viewer cancelled the choice of quality
             xbmcplugin.setResolvedUrl(self.handle, False, xbmcgui.ListItem(offscreen=True))
             return None
@@ -2166,12 +2166,15 @@ class Plugin(pages.Pages):
 
     def _adaptive_item(self, video_id, resp, client, live):
         """The ListItem inputstream.adaptive plays: the sound only, a chosen quality or every quality. False when
-        the viewer cancels the choice of quality, None with nothing to play."""
+        the viewer cancels the choice of quality, None with nothing to play. Direct media already known untrusted
+        uses the fallback source selector, but live HLS stays here so it keeps ISA's live playback properties."""
         ua = client['ua']
+        prefer_hls = playbackfallback.prefers_hls(client)
+        source = self._playback_fallback if prefer_hls else self
         if self._wants_audio_only(live):
-            path, mime = self._audio_source(video_id, resp, ua, live)
+            path, mime = source._audio_source(video_id, resp, ua, live)
         elif self.params.get('choose'):
-            path, mime = self._chosen_source(video_id, resp, ua, live)
+            path, mime = source._chosen_source(video_id, resp, ua, live)
             if path is False:
                 return False
         else:
@@ -2179,9 +2182,12 @@ class Plugin(pages.Pages):
             if path:
                 mime, ua = DASH_MIME, live_ua
             else:
-                path, mime = self._stream_source(video_id, resp, ua, live)
+                path, mime = source._stream_source(video_id, resp, ua, live)
         if not path:
             return None
+        use_ffmpegdirect = prefer_hls and mime == playbackfallback.HLS_MIME and not live
+        if use_ffmpegdirect:
+            return playbackfallback.ffmpegdirect_item(path, mime)
         li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')))
         if not self.params.get('choose'):
             _cap_resolution(li)

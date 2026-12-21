@@ -27,6 +27,11 @@ def ffmpegdirect_item(path, mime):
     return li
 
 
+def prefers_hls(client):
+    """Whether this client annotation marks its direct media as untrusted, so HLS should be selected first."""
+    return bool(client.get(PREFER_HLS))
+
+
 class FallbackPlayback:
     """Playback fallback decisions tightly bound to one Plugin instance, with router-owned UI helpers injected."""
 
@@ -39,25 +44,6 @@ class FallbackPlayback:
         self.relayed = relayed
         self.is_live = is_live
         self.demuxed_hls = demuxed_hls
-
-    def adaptive_item(self, video_id, resp, client, live):
-        """The router's inputstream item, except proven-untrusted direct media plays probed HLS through
-        ffmpegdirect. Anything outside that narrow fallback uses upstream's resolution unchanged."""
-        if live or not client.get(PREFER_HLS) or not resp.get('streamingData', {}).get('hlsManifestUrl'):
-            return self.plugin._adaptive_item(video_id, resp, client, live)
-        plugin = self.plugin
-        ua = client['ua']
-        if plugin._wants_audio_only(False):
-            path, mime = self.audio_source(video_id, resp, ua, False)
-        elif plugin.params.get('choose'):
-            path, mime = self.chosen_source(video_id, resp, ua)
-            if path is False:
-                return False
-        else:
-            path, mime = self.stream_source(video_id, resp, ua, False)
-        if not path:
-            return None
-        return ffmpegdirect_item(path, mime)
 
     def sabr_route(self, video_id, resp, client, player_url):
         """(response, client, player URL, SABR ListItem) after trying the fork's media-refusal and SABR
@@ -107,18 +93,18 @@ class FallbackPlayback:
             player_url = None
         return resp, client, player_url, li
 
-    def stream_source(self, video_id, resp, ua, live):
+    def _stream_source(self, video_id, resp, ua, live):
         """The router's stream source, except HLS comes first when direct media is already known untrusted."""
         hls_url = resp.get('streamingData', {}).get('hlsManifestUrl')
         if hls_url:
             return self.hls_source(video_id, hls_url, ua), HLS_MIME
         return self.plugin._stream_source(video_id, resp, ua, live)
 
-    def audio_source(self, video_id, resp, ua, live):
+    def _audio_source(self, video_id, resp, ua, live):
         """Audio-only playback for direct media already known untrusted: HLS, not a DASH manifest of bad URLs."""
-        return self.stream_source(video_id, resp, ua, live)
+        return self._stream_source(video_id, resp, ua, live)
 
-    def chosen_source(self, video_id, resp, ua):
+    def _chosen_source(self, video_id, resp, ua, live):
         """The viewer's chosen HLS variant when direct media is already known untrusted."""
         plugin = self.plugin
         url = resp.get('streamingData', {}).get('hlsManifestUrl')
@@ -136,11 +122,11 @@ class FallbackPlayback:
             path = plugin._serve_hls(video_id, hlsfallback.keep_variant(playlist, url, options[index][2]), url)
             if path:
                 return path, HLS_MIME
-        return self.stream_source(video_id, resp, ua, False)
+        return self._stream_source(video_id, resp, ua, live)
 
     def hls_source(self, video_id, url, ua):
-        """Where ffmpegdirect should play fallback HLS from: a local copy within Maximum quality and with only
-        the preferred audio rendition per group when the service is up, else YouTube's master playlist itself."""
+        """Where fallback HLS should play from: a local copy within Maximum quality and with only the preferred
+        audio rendition per group when the service is up, else YouTube's master playlist itself."""
         plugin = self.plugin
         playlist = plugin._hls_playlist(url, ua)
         if playlist:
