@@ -1039,6 +1039,7 @@ class TVWindow(xbmcgui.WindowXML):
             known = self.descriptions.get(video_id)
             if known:
                 li.setProperty('plot', router.video_plot(item, known, self.threshold))
+                router.set_properties(li, router.fact_properties(item, known))
             else:
                 self._described.discard(video_id)  # not read this time: try again when it is shown next
         self._banners_soon()  # the watch pages name the channels of tiles that didn't
