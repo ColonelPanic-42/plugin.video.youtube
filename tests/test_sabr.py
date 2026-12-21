@@ -218,6 +218,19 @@ def test_a_video_keeps_the_response_in_hand_without_an_android_one(monkeypatch, 
     assert li.properties['inputstream.sabr.reload_url'] == 'http://127.0.0.1:61152/sabr/abcdefghijk/visionos'
 
 
+def test_an_unusable_android_sabr_response_keeps_the_original_adaptive_streams(monkeypatch, sabr_on):
+    """The Android response is preferred for SABR only once it yields a playable SABR item."""
+
+    class Api(VisionApi):
+        android = dict(RESP, streamingData={'adaptiveFormats': [], 'serverAbrStreamingUrl': SABR_URL})
+
+        def player(self, video_id):
+            return dict(RESP, streamingData={'adaptiveFormats': FORMATS}), innertube.PLAYER_CLIENTS[0]
+
+    ok, li = play(monkeypatch, api=Api())
+    assert ok and li.properties['inputstream'] == 'inputstream.adaptive'
+
+
 @pytest.mark.parametrize('why', ['setting off', 'not installed', 'choose', 'no sabr address'])
 def test_otherwise_it_plays_with_inputstream_adaptive(monkeypatch, sabr_on, why):
     query = ''

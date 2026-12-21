@@ -2091,10 +2091,17 @@ class Plugin(pages.Pages):
         live = _is_live(resp)
         # The TV player's streams play only through inputstream.sabr, whatever the SABR playback setting.
         sabr_wanted = player_url is not None or self._wants_sabr(live)
-        if li is None and sabr_wanted and client is not TV:
-            resp, client = self._sabr_response(video_id, resp, client, live)
         if li is None and sabr_wanted:
-            li = self._sabr_item(video_id, resp, client, player_url)
+            candidates = []
+            if client is not TV:
+                candidates.append(self._sabr_response(video_id, resp, client, live))
+            if not candidates or candidates[0][0] is not resp:
+                candidates.append((resp, client))
+            for candidate_resp, candidate_client in candidates:
+                li = self._sabr_item(video_id, candidate_resp, candidate_client, player_url)
+                if li is not None:
+                    resp, client = candidate_resp, candidate_client
+                    break
         if li is None and live and client is not TV:
             resp, client = self._muxed_live(video_id, resp, client)
         if li is None and refused is not None:
