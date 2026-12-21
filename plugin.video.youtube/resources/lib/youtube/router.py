@@ -2092,8 +2092,8 @@ class Plugin(pages.Pages):
         live = _is_live(resp)
         # The TV player's streams play only through inputstream.sabr, whatever the SABR playback setting.
         sabr_wanted = player_url is not None or self._wants_sabr(live)
+        candidates = []
         if li is None and sabr_wanted:
-            candidates = []
             if client is not TV:
                 candidates.append(self._sabr_response(video_id, resp, client, live))
             if not candidates or candidates[0][0] is not resp:
@@ -2104,6 +2104,10 @@ class Plugin(pages.Pages):
                     resp, client = candidate_resp, candidate_client
                     break
         if li is None and live and client is not TV:
+            for candidate_resp, candidate_client in candidates:
+                if candidate_resp.get('streamingData', {}).get('hlsManifestUrl'):
+                    resp, client = candidate_resp, candidate_client
+                    break
             resp, client = self._muxed_live(video_id, resp, client)
         if li is None and refused is not None:
             kodi.log('the TV player streams are unusable for %s; trying the refused app streams' % video_id)

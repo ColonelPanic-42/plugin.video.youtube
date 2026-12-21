@@ -642,6 +642,19 @@ def test_a_live_stream_keeps_the_response_in_hand_without_an_android_one(monkeyp
     assert props['reload_url'] == 'http://127.0.0.1:61152/sabr/abcdefghijk/visionos'
 
 
+def test_a_live_stream_falls_back_to_android_hls_when_neither_sabr_response_is_playable(monkeypatch, live_sabr):
+    first = live([], APPLE_LIVE_SABR)
+    del first['streamingData']['hlsManifestUrl']
+
+    class Api(LiveApi):
+        pass
+    Api.first = first
+    Api.android = live([], ANDROID_LIVE_SABR)
+
+    ok, li = play_live(monkeypatch, Api())
+    assert ok and li.path == LIVE_HLS and li.properties['inputstream'] == 'inputstream.adaptive'
+
+
 @pytest.mark.parametrize('why', ['hls setting', 'only the videos setting', 'not installed', 'play from start',
                                  'video relay', 'no sabr address'])
 def test_otherwise_a_live_stream_plays_its_hls_with_inputstream_adaptive(monkeypatch, live_sabr, why):
