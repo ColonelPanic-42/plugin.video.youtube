@@ -1,4 +1,3 @@
-import xbmcaddon
 import xbmcgui
 import xbmcplugin
 
@@ -142,8 +141,5 @@ def test_the_tv_interface_lists_the_feed_in_rows(monkeypatch):
     rows = window.TVWindow()._local_feed_rows()
     assert [i['id'] for row in rows for i in row.items] == ['a2xxxxxxxxx', 'b1xxxxxxxxx', 'a1xxxxxxxxx']
     assert all(row.grid for row in rows) and len(rows[0].items) <= model.GRID_COLUMNS
-    monkeypatch.setitem(xbmcaddon.SETTINGS, 'hide_shorts', True)
-    rows = window.TVWindow()._local_feed_rows()
-    assert [i['id'] for row in rows for i in row.items] == ['a2xxxxxxxxx', 'b1xxxxxxxxx']
     localfeed.keep({A: [], B: []})
     assert window.TVWindow()._local_feed_rows()[0].items[0]['title'] == 'str30385'

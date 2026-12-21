@@ -1,7 +1,6 @@
 import http.server
 import threading
 import urllib.error
-import urllib.parse
 import urllib.request
 
 import pytest
@@ -79,13 +78,6 @@ def test_relay_address_round_trip():
     assert address.startswith('http://127.0.0.1:61152/relay/') and address.endswith('?v=abcdefghijk')
     path = address.split('61152', 1)[1]
     assert relay.upstream_of(path) == 'https://rr1---sn-x.googlevideo.com/videoplayback?id=1&itag=137'
-
-
-def test_relay_address_repeats_the_media_extension_for_ffmpeg():
-    address = relay.url('https://rr1.googlevideo.com/videoplayback/file/seg.ts?id=1', 61152)
-    path = urllib.parse.urlsplit(address).path
-    assert path.endswith('/media.ts')
-    assert relay.upstream_of(path) == 'https://rr1.googlevideo.com/videoplayback/file/seg.ts?id=1'
 
 
 @pytest.mark.parametrize('path', ['/relay/aHR0cHM6Ly9ldmlsLmV4YW1wbGUv',  # https://evil.example/

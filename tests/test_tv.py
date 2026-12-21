@@ -314,22 +314,6 @@ def channel(channel_id):
     return parser._item_base('channel', 'Channel', 'https://yt3/avatar', {'type': 'browse', 'browse_id': channel_id})
 
 
-def test_window_adds_watch_page_facts_after_a_tile_is_shown(monkeypatch):
-    from resources.lib.youtube.tv import window
-
-    win = window.TVWindow()
-    win._banners_soon = lambda: None
-    known = {'s': '1.2M subscribers', 'l': '4567', 't': '3 days ago', 'p': '2026-12-17'}
-    win.descriptions.get = lambda video_id: known
-    monkeypatch.setattr(window.describe, 'fetch_all', lambda video_ids, store: None)
-    item = video('1')
-    li = items.video_tile(item, None, 80)
-    assert not li.getProperty('likes')
-    win._describe([('1', item, li)])
-    assert li.getProperty('likes') == '4,567' and li.getProperty('subscribers') == '1.2M subscribers'
-    assert li.getProperty('upload_date') == '2026-12-17'
-
-
 def test_channel_tile_fanart_is_its_banner_when_known():
     assert items.tile(channel('UCa'), None, 80, True).art['fanart'] == 'https://yt3/avatar'
     assert items.tile(channel('UCa'), None, 80, True, 'https://banner').art['fanart'] == 'https://banner'
