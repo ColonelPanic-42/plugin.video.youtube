@@ -75,11 +75,10 @@ def test_plan_skips_or_repairs_a_tagged_patch_head(monkeypatch):
     assert plan.version == '8.0.0~beta17+cp1'
 
 
-def test_plan_requires_the_upstream_base_tag_before_patching(monkeypatch):
+def test_plan_leaves_a_missing_upstream_base_tag_to_synchronization(monkeypatch):
     configure_plan(monkeypatch, '8.0.0~beta17', 'new-head', {})
 
-    with pytest.raises(sync.SyncError, match='upstream base release tag'):
-        patch.plan_patch_release(lambda *args: completed())
+    assert patch.plan_patch_release(lambda *args: completed()) is None
 
 
 def test_patch_release_notes_combine_generated_prs_and_upstream_notes():

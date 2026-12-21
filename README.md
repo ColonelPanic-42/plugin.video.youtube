@@ -71,8 +71,8 @@ python scripts/package.py
 
 ## Release automation
 
-`Sync Upstream Release` can be run manually from the Actions tab or by an external scheduler; the optional GitHub cron
-trigger is best-effort. A manual run can be a dry run or can name one upstream tag.
+`Sync Upstream Release` runs after pushes to `master`, polls upstream once per hour, and can be run manually from
+the Actions tab; the GitHub cron trigger is best-effort. A manual run can be a dry run or can name one upstream tag.
 
 The workflow has two isolated jobs. The read-only validation job merges each pending upstream release, verifies that the
 Nexus backport still passes compilation, lint, tests and `kodi-addon-checker --branch nexus`, and reports the exact
@@ -112,7 +112,9 @@ workflow itself fails, so the bad release remains visible for manual attention w
 ### Intermediate patch releases
 
 `Patch Release` runs after pushes to `master`. When the tree contains user changes past the latest release tag, it
-increments a fork-only `+cpN` suffix (for example `8.0.0~beta17+cp1`). Like upstream synchronization, it separates
+increments a fork-only `+cpN` suffix (for example `8.0.0~beta17+cp1`). When a manual upstream conflict-resolution
+merge has not been tagged yet, patch release skips that transient state: upstream synchronization runs on the same push
+and owns bootstrapping the upstream base tag. Like upstream synchronization, it separates
 validation and publication: a read-only job validates the tree with compilation, lint and unit tests and reports its
 exact git tree hash, then a write-capable job recreates only that version bump, compares the tree hash, commits it, pushes `master` and the git-safe tag
 atomically, packages the exact tree and publishes a GitHub release. `+cpN` sorts after the upstream version it patches

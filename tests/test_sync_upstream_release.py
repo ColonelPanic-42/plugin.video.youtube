@@ -885,6 +885,16 @@ def test_validate_sync_reports_releases_validated_before_a_later_failure(monkeyp
     assert [entry['tag'] for entry in entries] == ['v2']
 
 
+def test_sync_workflow_runs_after_master_pushes_and_on_schedule():
+    workflow_path = os.path.join(ROOT, '.github', 'workflows', 'sync-upstream-release.yml')
+    with open(workflow_path, encoding='utf-8') as handle:
+        workflow = handle.read()
+
+    assert '  push:\n    branches: [master]\n' in workflow
+    assert '  schedule:\n' in workflow
+    assert '  workflow_dispatch:\n' in workflow
+
+
 def test_workflow_publish_job_can_use_outputs_from_a_failed_validation_job():
     workflow_path = os.path.join(ROOT, '.github', 'workflows', 'sync-upstream-release.yml')
     with open(workflow_path, encoding='utf-8') as handle:
