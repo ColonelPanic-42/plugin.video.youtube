@@ -29,7 +29,7 @@ ADDON_XML = 'plugin.video.youtube/addon.xml'
 # These files are owned by the fork, not upstream. Resetting them after each true merge keeps upstream automation,
 # packaging and fork-facing documentation changes out of the final tree while preserving trusted fork release
 # orchestration.
-FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'README.md', 'scripts/package.py',
+FORK_CONTROLLED_PATHS = ('.github/workflows', '.gitea', 'README.md', 'docs/FORK.md', 'scripts/package.py',
                          'scripts/patch_release.py', 'scripts/sync_upstream_release.py',
                          'tests/test_package.py', 'tests/test_patch_release.py',
                          'tests/test_sync_upstream_release.py')

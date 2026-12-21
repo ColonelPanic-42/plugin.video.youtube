@@ -1032,7 +1032,7 @@ def test_merge_validated_release_preserves_true_upstream_parent(monkeypatch, tmp
 
 
 def test_fork_owned_release_files_are_controlled():
-    for path in ('README.md', 'scripts/package.py', 'tests/test_package.py',
+    for path in ('README.md', 'docs/FORK.md', 'scripts/package.py', 'tests/test_package.py',
                  'tests/test_patch_release.py', 'tests/test_sync_upstream_release.py'):
         assert path in sync.FORK_CONTROLLED_PATHS
 
