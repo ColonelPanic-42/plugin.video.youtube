@@ -4,7 +4,7 @@
 earlier versions' Subscriptions listed them with their bookmarks. Uploads come from each channel's feed (see
 localfeed), as Local subscriptions' New uploads does, so the two kinds sort together by when they were published.
 An entry of the main menu when the all_subscriptions setting is on."""
-from . import http, kodi, localfeeds, localsubs
+from . import auth, http, kodi, localfeeds, localsubs
 from .innertube import InnerTubeError
 
 SETTING = 'all_subscriptions'
@@ -29,7 +29,7 @@ def account_ids(pages):
     """The signed-in account's channel ids (see pages.Pages.subscribed); none when signed out or unread."""
     try:
         return list(pages.subscribed()) if pages.api.signed_in() else []
-    except (InnerTubeError, http.HTTPError) as exc:
+    except (auth.AuthError, InnerTubeError, http.HTTPError) as exc:
         kodi.log('no subscriptions for All subscriptions: %s' % exc)
         return []
 

@@ -818,7 +818,8 @@ def playlist_items(monkeypatch, ids):
         item['id'] = video_id
         items.append(item)
     monkeypatch.setattr(router.Plugin, 'fetch', lambda self, desc, use_cache=True: {})
-    monkeypatch.setattr(parser, 'parse_page', lambda resp: {'shelves': [{'items': items}]})
+    monkeypatch.setattr(parser, 'parse_page', lambda resp: {'shelves': [{'items': items, 'continuation': None}],
+                                                            'continuation': None})
 
 
 def queued(query):

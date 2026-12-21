@@ -19,12 +19,14 @@ from . import (
     clips,
     comments,
     compat,
+    continuations,
     describe,
     descriptions,
     external,
     favourites,
     history,
     hls,
+    hlsfallback,
     http,
     icons,
     kodi,
@@ -39,6 +41,7 @@ from . import (
     pages,
     parser,
     playback,
+    playbackfallback,
     qr,
     rating,
     relay,
@@ -592,6 +595,7 @@ def _stream_item(path, mime, ua, from_start=False):
     li.setMimeType(mime)
     li.setContentLookup(False)
     li.setProperty('inputstream', ISA)
+    li.setProperty(ISA + '.manifest_type', playbackfallback.MANIFEST_TYPES[mime])
     li.setProperty(ISA + '.manifest_headers', headers)
     li.setProperty(ISA + '.stream_headers', headers)
     if from_start:
@@ -1239,6 +1243,8 @@ class Plugin(pages.Pages):
         # A path the add-on doesn't make itself: a remote's (Kore, Yatse), a favourite's, a .strm file's.
         self.handed_over = (self.route, self.params) != asked
         super().__init__(InnerTube())
+        self._playback_fallback = playbackfallback.FallbackPlayback(
+            self, _select_quality, quality_label, _relayed, _is_live, _demuxed_hls)
         self.banners = art.Banners()
         self.fanart = ''  # a channel page's banner, for everything listed on it
         self.show_fanart = kodi.setting_bool('content_fanart')
@@ -1392,7 +1398,8 @@ class Plugin(pages.Pages):
         menu = []
         if entry.get('pinned'):
             menu.append((kodi.string(30107), 'RunPlugin(%s)' % url_for('unpin', id=entry['id'])))
-        elif target['type'] == 'browse' and (target.get('browse_id') or '').startswith('UC'):
+        elif (target['type'] == 'browse' and (target.get('browse_id') or '').startswith('UC')
+              and 'pin' not in hidden_channel_menu_entries()):
             menu.append((kodi.string(30106), 'RunPlugin(%s)' % url_for(
                 'pin', id=entry['id'], title=entry['title'], thumb=entry.get('thumb'))))
         menu.append((kodi.string(30011), 'RunPlugin(%s)' % url_for('menu/customise')))
@@ -2031,6 +2038,8 @@ class Plugin(pages.Pages):
 
     def clip(self):
         """A clip (youtube.com/clip/<id>, see clips.py): its video from the clip's start, stopped at its end."""
+        if kodi.setting_bool('external_default') and not self.params.get('kodi'):
+            return self._resolve_external_url(external.clip_url(self.params['id']))
         found = self.api.clip(self.params['id'])
         if not found:
             kodi.log('no clip %s' % self.params['id'])
@@ -2054,14 +2063,8 @@ class Plugin(pages.Pages):
             if resp is None:
                 return self._fail_resolve(_player_error_message(exc))
             client = TV
+        resp, client, player_url, li = self._playback_fallback.sabr_route(video_id, resp, client, player_url)
         live = _is_live(resp)
-        # The TV player's streams play only through inputstream.sabr, whatever the SABR playback setting.
-        sabr_wanted = player_url is not None or self._wants_sabr(live)
-        if sabr_wanted and client is not TV:
-            resp, client = self._sabr_response(video_id, resp, client, live)
-        li = self._sabr_item(video_id, resp, client, player_url) if sabr_wanted else None
-        if li is None and live and client is not TV:
-            resp, client = self._muxed_live(video_id, resp, client)
         if li is None and player_url is None:
             li = self._adaptive_item(video_id, resp, client, live)
         if li is False:  # the viewer cancelled the choice of quality
@@ -2090,7 +2093,8 @@ class Plugin(pages.Pages):
         watch_later = False if incognito else watchlater.how(bool(self.params.get('wl')))
         if self.api.signed_in() and (report or rating.enabled() or watch_later):
             history.publish(video_id, path, report=report, watch_later=watch_later)
-        overlay.expect(video_id, path, live, None if live else seekpreview.board(resp), facts)
+        overlay.expect(video_id, path, live, None if live else seekpreview.board(resp), facts,
+                       incognito=incognito)
         xbmcplugin.setResolvedUrl(self.handle, True, li)
 
     def overlay(self):
@@ -2149,21 +2153,28 @@ class Plugin(pages.Pages):
         return [overlay_video_item(item) for item in found if item['kind'] == 'video'], next_token
 
     def _resolve_for_external_player(self, video_id):
-        """Kodi's default player is an external one: give it the video's YouTube address to play itself.
-        Content lookup would make Kodi fetch the page first to find out what it is."""
-        li = xbmcgui.ListItem(path=external.watch_url(video_id), offscreen=True)
+        """Kodi's default player is an external one: give it the video's YouTube address to play itself."""
+        return self._resolve_external_url(external.watch_url(video_id))
+
+    def _resolve_external_url(self, url):
+        """Give Kodi's external default player a YouTube address to play itself. Content lookup would make Kodi
+        fetch the page first to find out what it is."""
+        li = xbmcgui.ListItem(path=url, offscreen=True)
         li.setContentLookup(False)
         li.setMimeType('video/mp4')
         xbmcplugin.setResolvedUrl(self.handle, True, li)
 
     def _adaptive_item(self, video_id, resp, client, live):
         """The ListItem inputstream.adaptive plays: the sound only, a chosen quality or every quality. False when
-        the viewer cancels the choice of quality, None with nothing to play."""
+        the viewer cancels the choice of quality, None with nothing to play. Direct media already known untrusted
+        uses the fallback source selector, but live HLS stays here so it keeps ISA's live playback properties."""
         ua = client['ua']
+        prefer_hls = playbackfallback.prefers_hls(client)
+        source = self._playback_fallback if prefer_hls else self
         if self._wants_audio_only(live):
-            path, mime = self._audio_source(video_id, resp, ua, live)
+            path, mime = source._audio_source(video_id, resp, ua, live)
         elif self.params.get('choose'):
-            path, mime = self._chosen_source(video_id, resp, ua, live)
+            path, mime = source._chosen_source(video_id, resp, ua, live)
             if path is False:
                 return False
         else:
@@ -2171,9 +2182,12 @@ class Plugin(pages.Pages):
             if path:
                 mime, ua = DASH_MIME, live_ua
             else:
-                path, mime = self._stream_source(video_id, resp, ua, live)
+                path, mime = source._stream_source(video_id, resp, ua, live)
         if not path:
             return None
+        use_ffmpegdirect = prefer_hls and mime == playbackfallback.HLS_MIME and not live
+        if use_ffmpegdirect:
+            return playbackfallback.ffmpegdirect_item(path, mime)
         li = _stream_item(path, mime, ua, from_start=live and bool(self.params.get('from_start')))
         if not self.params.get('choose'):
             _cap_resolution(li)
@@ -2194,8 +2208,10 @@ class Plugin(pages.Pages):
     def _can_play_sabr(self, live):
         """Whether inputstream.sabr can play this: a video or live stream played with its picture at every
         quality, with inputstream.sabr installed and the service running to answer its reloads. A live stream's
-        Play from start isn't one: inputstream.sabr starts at the live edge."""
-        if self.params.get('choose') or self._wants_audio_only(live) or (live and self.params.get('from_start')):
+        Play from start isn't one: inputstream.sabr starts at the live edge. It fetches media itself, so it can't
+        honour the video relay."""
+        if self.params.get('choose') or self._wants_audio_only(live) or (live and self.params.get('from_start')) \
+                or relay.enabled():
             return False
         port = xbmcgui.Window(10000).getProperty(http.PORT_PROPERTY)
         return bool(port) and sabr.installed()
@@ -2364,7 +2380,7 @@ class Plugin(pages.Pages):
                 index = _select_quality([quality_label(height, fps, bitrate=rate) for height, fps, _, rate in options])
                 if index < 0:
                     return False, None
-                path = self._serve_hls(video_id, hls.keep_variant(playlist, url, options[index][2]), url)
+                path = self._serve_hls(video_id, hlsfallback.keep_variant(playlist, url, options[index][2]), url)
                 if path:
                     return path, HLS_MIME
         else:
@@ -2472,11 +2488,17 @@ class Plugin(pages.Pages):
         return self.params.get('incognito', '').lower() in ('1', 'true')
 
     def _playlist_videos(self, playlist_id):
-        """A playlist's video tiles. Mixes (RD...) have no playlist page; they come from the watch page."""
+        """A playlist's video tiles. Mixes (RD...) have no playlist page; they come from the watch page.
+        Shuffle and Play random follow the playlist's continuation to its end, or they couldn't choose from it all."""
         if is_mix(playlist_id):
             return self._mix_items(playlist_id)[0]
         page = parser.parse_page(self.fetch({'ep': 'browse', 'id': 'VL' + playlist_id}))
-        return [i for s in page['shelves'] for i in s['items'] if i['kind'] == 'video']
+        items = [i for s in page['shelves'] for i in s['items'] if i['kind'] == 'video']
+        whole = self.params.get('order') in ('shuffle', 'random') and not self.params.get('v')
+        if whole:
+            items, _token = continuations.all_pages(
+                self._more_pages, 'browse', items, pages.paged_token(page['shelves'], page))
+        return items
 
     def shorts(self):
         """Like the TV app's Shorts button: start playing the Shorts feed as a playlist."""

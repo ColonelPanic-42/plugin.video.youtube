@@ -22,6 +22,7 @@ from . import http, innertube, kodi, parser, related
 SETTING = 'autoplay_suggested'
 RECENT = 20  # videos remembered as played, so up-next suggestions don't go round in a loop
 _recent = []
+_private = set()  # the recent videos playing incognito
 _lock = threading.Lock()
 
 
@@ -49,12 +50,24 @@ def pick(candidates, playing):
     return next((video_id for video_id in candidates if video_id != playing and video_id not in _recent), None)
 
 
-def remember(video_id):
+def remember(video_id, incognito=False):
     with _lock:
         if video_id in _recent:
             _recent.remove(video_id)
         _recent.append(video_id)
+        if incognito:
+            _private.add(video_id)
+        else:
+            _private.discard(video_id)
+        forgotten = _recent[:-RECENT]
         del _recent[:-RECENT]
+        _private.difference_update(forgotten)
+
+
+def is_incognito(video_id):
+    """Whether this recently started video asked to stay out of the account's history."""
+    with _lock:
+        return video_id in _private
 
 
 def tile_of(resp, video_id):
@@ -78,9 +91,10 @@ def up_next(video_id, api=None):
     return chosen, tile_of(resp, chosen)
 
 
-def play_url(video_id):
+def play_url(video_id, incognito=False):
     """The plugin's play address for a video (router.url_for('play', v=...); the service doesn't load the router)."""
-    return 'plugin://%s/play/?v=%s' % (kodi.ADDON_ID, video_id)
+    url = 'plugin://%s/play/?v=%s' % (kodi.ADDON_ID, video_id)
+    return url + '&incognito=1' if incognito else url
 
 
 def list_item(video_id, tile):
@@ -110,10 +124,10 @@ def _rpc(method, **params):
     return reply.get('result')
 
 
-def queue_after(video_id):
+def queue_after(video_id, incognito=False):
     """Called by the service when one of the add-on's videos starts: in its own thread, while it plays from Kodi's
     video playlist as its last item, add its up-next video there."""
-    remember(video_id)
+    remember(video_id, incognito)
     if wanted():
         threading.Thread(target=_queue, args=(video_id,), name='youtube-autoplay', daemon=True).start()
 
@@ -125,7 +139,7 @@ def _queue(video_id):
     found = up_next(video_id)
     if found:
         kodi.log('autoplay: queued %s after %s' % (found[0], video_id))
-        xbmc.PlayList(xbmc.PLAYLIST_VIDEO).add(play_url(found[0]), list_item(*found))
+        xbmc.PlayList(xbmc.PLAYLIST_VIDEO).add(play_url(found[0], is_incognito(video_id)), list_item(*found))
 
 
 def after_ending(video_id):
@@ -143,5 +157,5 @@ def _play_when_quiet(video_id):
     kodi.log('autoplay: playing %s after %s' % (found[0], video_id))
     playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
     playlist.clear()
-    playlist.add(play_url(found[0]), list_item(*found))
+    playlist.add(play_url(found[0], is_incognito(video_id)), list_item(*found))
     xbmc.Player().play(playlist)

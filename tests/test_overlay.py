@@ -31,15 +31,15 @@ def test_the_service_names_the_add_ons_video_while_it_plays(monkeypatch):
 
 
 def test_the_service_asks_for_a_videos_rating_once_as_it_starts(monkeypatch):
-    started = []
-    player = overlay.NowPlaying(started=started.append)
+    seen = []
+    player = overlay.NowPlaying(started=lambda video_id, incognito: seen.append((video_id, incognito)))
     monkeypatch.setattr(xbmc.Player, 'PLAYING', 'http://127.0.0.1:61152/mpd/abcdefghijk.mpd')
     overlay.expect('abcdefghijk', 'http://127.0.0.1:61152/mpd/abcdefghijk.mpd')
     player.onAVStarted()
     xbmcgui.Window(10000).setProperty(overlay.LIKE_PROPERTY, 'LIKE')
     overlay.expect('abcdefghijk', 'http://127.0.0.1:61152/mpd/abcdefghijk.mpd')
     player.onAVStarted()  # the same video's streams starting again (a seek): its rating stays
-    assert started == ['abcdefghijk'] and home(overlay.LIKE_PROPERTY) == 'LIKE'
+    assert seen == [('abcdefghijk', False)] and home(overlay.LIKE_PROPERTY) == 'LIKE'
     player.onPlayBackStopped()
     assert not home(overlay.LIKE_PROPERTY)
 

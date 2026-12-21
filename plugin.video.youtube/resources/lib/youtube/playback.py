@@ -37,8 +37,16 @@ def _playing(player, video_id):
     """Whether `video_id` is what plays. The file playing names it when it's the add-on's manifest, but not when
     inputstream.sabr plays a googlevideo address (its id= is another id), so the item Kodi was asked to play
     counts too: the add-on's play URL, which carries v=."""
-    return video_id in player.getPlayingFile() or \
-        ('v=%s' % video_id) in xbmc.getInfoLabel('Player.Filenameandpath')
+    try:
+        playing_file = player.getPlayingFile()
+    except RuntimeError:  # playback already ended
+        return False
+    return video_id in playing_file or ('v=%s' % video_id) in xbmc.getInfoLabel('Player.Filenameandpath')
+
+
+def playing(player, video_id):
+    """Public form of _playing for the service's other playback listeners."""
+    return _playing(player, video_id)
 
 
 def request(video_id, seconds):

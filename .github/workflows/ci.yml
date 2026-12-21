@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -21,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.9 is what Kodi 21 runs on the Vero; newer Kodi builds ship newer Python.
+        # 3.9 is the oldest Python version the add-on supports.
         python-version: ['3.9', '3.12']
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +43,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install kodi-addon-checker==0.0.36
-      # Omega (Kodi 21) is the oldest Kodi the add-on supports.
-      - run: kodi-addon-checker --branch omega plugin.video.youtube
+      - run: pip install kodi-addon-checker==0.0.37
+      # Nexus (Kodi 20) is the oldest Kodi the add-on supports.
+      - run: kodi-addon-checker --branch nexus plugin.video.youtube

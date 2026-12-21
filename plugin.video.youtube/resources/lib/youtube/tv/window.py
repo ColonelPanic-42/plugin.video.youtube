@@ -688,7 +688,12 @@ class TVWindow(xbmcgui.WindowXML):
         are none."""
         shown = localfeed.newest(channel_ids, localfeed.read_unread(channel_ids))[:LOCAL_FEED_TILES]
         router.remember_feed(self.descriptions, shown)
-        tiles = [router.feed_item(video) for video in shown]
+        keep = self._keep()
+        tiles = []
+        for video in shown:
+            item = router.feed_item(video)
+            if keep(item):
+                tiles.append(item)
         if not tiles:
             return [model.Row('', [{'kind': 'action', 'title': kodi.string(30385), 'icon': 'subscriptions',
                                     'target': {'type': 'none'}, 'plot': ''}])]
@@ -1034,6 +1039,7 @@ class TVWindow(xbmcgui.WindowXML):
             known = self.descriptions.get(video_id)
             if known:
                 li.setProperty('plot', router.video_plot(item, known, self.threshold))
+                router.set_properties(li, router.fact_properties(item, known))
             else:
                 self._described.discard(video_id)  # not read this time: try again when it is shown next
         self._banners_soon()  # the watch pages name the channels of tiles that didn't

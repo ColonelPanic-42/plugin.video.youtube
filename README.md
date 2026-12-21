@@ -1,8 +1,15 @@
 # YouTube (plugin.video.youtube)
 
+## Nexus backport fork
+
+This is a fork of [anxdpanic/plugin.video.youtube](https://github.com/anxdpanic/plugin.video.youtube), maintained to
+backport the rewritten plugin to Kodi 20 (Nexus). It tracks upstream releases with the minimum compatibility changes
+needed for Nexus; it is not the upstream project and is not intended for submission to the official Kodi repository.
+See [the fork maintenance guide](docs/FORK.md) for upstream synchronization and release automation.
+
 A Kodi video add-on that browses YouTube with the TV layout: the TV sidebar, shelves,
 subscriptions, library and search, full video information, and DASH/HLS playback through
-InputStream Adaptive. It targets Kodi 21 (Omega) and later.
+InputStream Adaptive. It targets Kodi 20 (Nexus) and later.
 
 ## Screenshots
 

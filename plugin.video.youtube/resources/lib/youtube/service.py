@@ -323,10 +323,10 @@ class _Monitor(xbmc.Monitor):
         self.settings_changed = True
 
 
-def _video_started(video_id):
+def _video_started(video_id, incognito=False):
     """One of the add-on's videos started: show its rating to skins, and queue what auto-play plays after it."""
     rating.publish_current(video_id)
-    autoplay.queue_after(video_id)
+    autoplay.queue_after(video_id, incognito)
 
 
 def _video_ended(video_id):
@@ -374,14 +374,14 @@ def run():
     # Older versions kept these files in the add-on profile; remove that folder.
     shutil.rmtree(kodi.LEGACY_TEMP_DIR, ignore_errors=True)
     _cleanup()
-    tracker = history.Tracker(stopped=rating.after_playback, watched=watchlater.after_watching, ended=_video_ended)
+    tracker = history.Tracker(stopped=rating.after_playback, watched=watchlater.after_watching)
     backfill = art.Backfill()
     feeds = pages.Pages()
     local_feed = localfeed.Refresher(lambda: allsubs.followed(feeds))
     start_at = playback.StartAt()  # noqa: F841 (Kodi calls it while it exists)
     fullscreen = playback.Fullscreen()  # noqa: F841 (Kodi calls it while it exists)
     subtitles_on = playback.SubtitlesOn()  # noqa: F841 (Kodi calls it while it exists)
-    now_playing = overlay.NowPlaying(started=_video_started)  # noqa: F841 (Kodi calls it while it exists)
+    now_playing = overlay.NowPlaying(started=_video_started, ended=_video_ended)  # noqa: F841 (Kodi event listener)
     skipper = sponsorblock.Skipper()  # noqa: F841 (Kodi calls it while it exists)
     clip_end = clips.ClipEnd()  # noqa: F841 (Kodi calls it while it exists)
     _apply_overlay_keymap()

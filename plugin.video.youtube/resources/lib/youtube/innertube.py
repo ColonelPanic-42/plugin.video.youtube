@@ -12,7 +12,7 @@ import random
 import string
 import time
 
-from . import auth, http, kodi, sts
+from . import auth, http, kodi, mediaprobe, sts
 from .parser import text, walk_dicts
 
 API = 'https://www.youtube.com/youtubei/v1/'
@@ -417,15 +417,29 @@ class InnerTube:
 
     def player_reload(self, video_id, client_key, token=None):
         """A fresh player response from the player client with this key, or the TV's (see player_tv), for a
-        SABR stream's reload (see sabr.py): with the server's reload token when it sent one. None for a key that
-        is neither."""
+        SABR stream's reload (see sabr.py): with the server's reload token when it sent one, trying the apps
+        API host as well when the usual one gives no SABR address. None for a key that is neither."""
         if client_key == TV['key']:
             return self.player_tv(video_id, token)[0]
         client = next((c for c in PLAYER_CLIENTS if c['key'] == client_key), None)
         if client is None:
             return None
         body = _with_reload_token(_player_body(video_id, new_cpn(), client), token)
-        return self._post('player', body, client, use_auth=False)
+        resp = None
+        error = None
+        for api in (API, APPS_API):
+            try:
+                resp = self._post('player', body, client, use_auth=False, api=api)
+            except InnerTubeError as exc:
+                error = exc
+                continue
+            if resp.get('streamingData', {}).get('serverAbrStreamingUrl'):
+                return resp
+        if resp is not None:
+            return resp
+        if error:
+            raise error
+        return resp
 
     def player_as(self, video_id, client_key):
         """(player response, client) from the one player client with this key, signed out as player() asks;
@@ -450,14 +464,11 @@ class InnerTube:
         cpn = new_cpn()
         api = API
         status = {}
-        renewed = False  # the visitor id, once per play (see _readable_on)
+        refused = []
+        visitor_refreshed = False
         for client in PLAYER_CLIENTS:
             resp, status = self._player_on(api, video_id, cpn, client)
-            if resp and not renewed:
-                resp, status, renewed = self._readable_on(api, video_id, cpn, client, resp, status)
-            if resp:
-                return resp, client
-            if status.get('status') == 'LOGIN_REQUIRED' and api == API:
+            if not resp and status.get('status') == 'LOGIN_REQUIRED' and api == API:
                 # Usually "Sign in to confirm you're not a bot", which is YouTube judging the
                 # connection rather than the request: player requests go out signed out, and
                 # signed-out requests from shared or flagged addresses (VPN exits above all) get it
@@ -473,28 +484,48 @@ class InnerTube:
                 # one extra request.
                 api = APPS_API
                 resp, status = self._player_on(api, video_id, cpn, client)
-                if resp:
-                    return resp, client
+            candidates = []
+            if resp:
+                direct = mediaprobe.direct_media_state(resp, client, self.priority)
+                candidates.append((resp, direct))
+                if direct in ('experiment', 'refused') and not visitor_refreshed:
+                    visitor_refreshed = True
+                    fresh = self._player_with_fresh_visitor(api, video_id, cpn, client)
+                    if fresh:
+                        candidates.insert(0, (fresh, None))
+            for candidate, direct in candidates:
+                route = mediaprobe.media_route(candidate, client, self.priority, direct)
+                if route:
+                    if route == 'hls':
+                        client = dict(client, **{mediaprobe.PREFER_HLS: True})
+                    return candidate, client
+            if candidates:
+                refused.append((candidates[0][0], client))
+        if refused:
+            # A probe can be wrong for a connection reason of its own. The router tries SABR first;
+            # this first refusal stays as the last resort when no SABR route can play either.
+            resp, client = refused[0]
+            client = dict(client, **{mediaprobe.MEDIA_REFUSED: True})
+            kodi.log('player: every media probe failed; %s is the last resort' % client['key'])
+            return resp, client
         reason = unplayable_reason(status)
         raise InnerTubeError(reason or 'unplayable', bot_check=_is_bot_check(status),
                              members_only=_is_members_only(status))
 
-    def _readable_on(self, api, video_id, cpn, client, resp, status):
-        """(response, status, whether the visitor id was renewed) for a client's response, once its streams have been
-        tried (see streams_refused). Refused, the visitor id is renewed and the client asked again; still refused,
-        it's (None, a status saying so) for the next client to take over. On 2026-12-16 YouTube refused the visionOS
-        client's audio (HTTP 403, after its first megabyte or at once) for a visitor id kept two days, while the
-        same video's streams from a fresh one read through: every video stalled a few seconds in, once the sound in
-        the buffer ran out."""
-        if not streams_refused(resp, client):
-            return resp, status, False
-        kodi.log('player: %s streams refused, asking again with a new visitor id' % client['key'])
-        self.visitor_data(refresh=True)
-        resp, status = self._player_on(api, video_id, cpn, client)
-        if resp and streams_refused(resp, client):
-            kodi.log('player: %s streams still refused' % client['key'])
-            return None, {'reason': 'streams refused'}, True
-        return resp, status, True
+    def _player_with_fresh_visitor(self, api, video_id, cpn, client):
+        """This client's player response under a fresh visitor id, or None when neither the id nor a
+        playable response answers. The original response is kept by the caller: when this retry's media
+        probes fail, the original's HLS may still be playable."""
+        kodi.log('player: %s direct media is untrusted, trying a fresh visitor' % client['key'])
+        try:
+            visitor = self.visitor_data(refresh=True)
+        except InnerTubeError as exc:
+            kodi.log('player: no fresh visitor (%s)' % exc)
+            visitor = None
+        if not visitor:
+            return None
+        fresh, _ = self._player_on(api, video_id, cpn, client)
+        return fresh
 
     def _player_on(self, api, video_id, cpn, client):
         """One client's player request. (response, None) when it has streams Kodi can play, else
@@ -512,35 +543,6 @@ class InnerTube:
             return resp, None
         kodi.log('player: %s gave %s (%s)' % (client['key'], status.get('status'), unplayable_reason(status)))
         return None, status
-
-
-# Where streams_refused reads: refusals came after the first megabyte or at once, so a byte past it catches both.
-TRY_AT = 1 << 20
-TRY_TIMEOUT = 8
-
-
-def streams_refused(resp, client):
-    """Whether YouTube refuses a response's streams: two bytes of its best audio format, TRY_AT in (or its last two),
-    answered with HTTP 403. Anything else (they read, no format to try, as for a live stream, or no answer at all)
-    counts as not refused, so this never holds a play back."""
-    fmt = _audio_to_try(resp)
-    if fmt is None:
-        return False
-    length = int(fmt['contentLength'])
-    start = min(TRY_AT, max(0, length - 2))
-    try:
-        http.request(fmt['url'], headers={'User-Agent': client['ua'], 'Range': 'bytes=%d-%d' % (start, start + 1)},
-                     timeout=TRY_TIMEOUT)
-    except http.HTTPError as exc:
-        return exc.status == 403
-    return False
-
-
-def _audio_to_try(resp):
-    """The best audio format with an address and a length (live streams' have none), or None."""
-    audio = [f for f in resp.get('streamingData', {}).get('adaptiveFormats', [])
-             if f.get('url') and f.get('contentLength') and (f.get('mimeType') or '').startswith('audio/')]
-    return max(audio, key=lambda f: f.get('bitrate') or 0) if audio else None
 
 
 def _player_body(video_id, cpn, client):
