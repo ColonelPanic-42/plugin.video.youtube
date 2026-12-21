@@ -1401,7 +1401,8 @@ class Plugin(pages.Pages):
         menu = []
         if entry.get('pinned'):
             menu.append((kodi.string(30107), 'RunPlugin(%s)' % url_for('unpin', id=entry['id'])))
-        elif target['type'] == 'browse' and (target.get('browse_id') or '').startswith('UC'):
+        elif (target['type'] == 'browse' and (target.get('browse_id') or '').startswith('UC')
+              and 'pin' not in hidden_channel_menu_entries()):
             menu.append((kodi.string(30106), 'RunPlugin(%s)' % url_for(
                 'pin', id=entry['id'], title=entry['title'], thumb=entry.get('thumb'))))
         menu.append((kodi.string(30011), 'RunPlugin(%s)' % url_for('menu/customise')))

@@ -61,6 +61,20 @@ def test_menu_customisation_order_hidden_pinned_and_shorts(monkeypatch):
     assert 'search' in [e['id'] for e in every]
 
 
+def test_a_main_menu_channels_pin_entry_follows_the_channel_menu_setting():
+    entry = guide_entries()[3]
+    xbmcaddon.SETTINGS[router.CHANNEL_MENU_SETTING] = 'pin'
+    xbmcplugin.ITEMS[:] = []
+    run('')._add_menu_entry(entry)
+    menu = xbmcplugin.ITEMS[-1][1].context_menu
+    assert not any('pin/?' in action for _, action in menu)
+    assert any('menu/customise' in action for _, action in menu)
+    xbmcaddon.SETTINGS[router.CHANNEL_MENU_SETTING] = ''
+    xbmcplugin.ITEMS[:] = []
+    run('')._add_menu_entry(entry)
+    assert any('pin/?' in action for _, action in xbmcplugin.ITEMS[-1][1].context_menu)
+
+
 def library_tile(title, browse_id, params):
     """A tile of Library's Featured row: kind 'channel', leading to a page picked by its params."""
     item = parser._item_base('channel', title, 'https://i.ytimg.com/thumb.jpg',
