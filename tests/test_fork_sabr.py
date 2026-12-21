@@ -24,7 +24,7 @@ from test_sabr import (
     play_refused,
 )
 
-from resources.lib.youtube import innertube, livedash, router, sabr
+from resources.lib.youtube import innertube, livedash, mediaprobe, router, sabr
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ class ProbeRefusedApi(RefusedApi):
 
     def player(self, video_id):
         resp = dict(RESP, streamingData={'adaptiveFormats': FORMATS})
-        return resp, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
+        return resp, dict(ANDROID, **{mediaprobe.MEDIA_REFUSED: True})
 
 
 def test_media_probe_refusals_use_the_tv_player_without_app_sabr(monkeypatch, sabr_on, solves_n):
@@ -76,7 +76,7 @@ class ProbeRefusedSabrApi(RefusedApi):
     """Every app client's media probe failed, but the response still has its own SABR address."""
 
     def player(self, video_id):
-        return RESP, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
+        return RESP, dict(ANDROID, **{mediaprobe.MEDIA_REFUSED: True})
 
     def player_tv(self, video_id, token=None):
         raise AssertionError('the app response has usable SABR, so the TV fallback should not run')
@@ -99,7 +99,7 @@ class VisionProbeRefusedSabrApi(ProbeRefusedSabrApi):
         self.asked = []
 
     def player(self, video_id):
-        return RESP, dict(innertube.PLAYER_CLIENTS[0], **{innertube.MEDIA_REFUSED: True})
+        return RESP, dict(innertube.PLAYER_CLIENTS[0], **{mediaprobe.MEDIA_REFUSED: True})
 
     def player_as(self, video_id, client_key):
         self.asked.append(client_key)
@@ -145,7 +145,7 @@ class LiveProbeRefusedSabrApi(RefusedApi):
         resp = dict(RESP,
                     streamingData=dict(RESP['streamingData'], hlsManifestUrl='https://example.com/master.m3u8'),
                     videoDetails=dict(RESP['videoDetails'], isLive=True))
-        return resp, dict(ANDROID, **{innertube.MEDIA_REFUSED: True})
+        return resp, dict(ANDROID, **{mediaprobe.MEDIA_REFUSED: True})
 
 
 def test_refused_live_media_keeps_live_playback_controls(monkeypatch, sabr_on, solves_n):
