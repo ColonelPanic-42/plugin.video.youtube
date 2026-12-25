@@ -544,6 +544,41 @@
                     </dependencies>
                     <control type="list" format="string"/>
                 </setting>
+                <setting id="subs_strip_positioning" type="string" label="30444" help="30445">
+                    <level>1</level>
+                    <default>none</default>
+                    <constraints>
+                        <options>
+                            <option label="30234">none</option>
+                            <option label="30446">youtube</option>
+                            <option label="30447">all</option>
+                        </options>
+                    </constraints>
+                    <dependencies>
+                        <dependency type="enable" setting="audio_only">false</dependency>
+                    </dependencies>
+                    <control type="list" format="string"/>
+                </setting>
+                <setting id="subs_strip_positioning_tracks" type="string" label="30448" help="30449">
+                    <level>1</level>
+                    <default>none</default>
+                    <constraints>
+                        <options>
+                            <option label="30234">none</option>
+                            <option label="30450">asr</option>
+                            <option label="30451">all</option>
+                        </options>
+                    </constraints>
+                    <dependencies>
+                        <dependency type="enable">
+                            <and>
+                                <condition setting="audio_only" operator="is">false</condition>
+                                <condition setting="subs_strip_positioning" operator="!is">none</condition>
+                            </and>
+                        </dependency>
+                    </dependencies>
+                    <control type="list" format="string"/>
+                </setting>
             </group>
             <group id="playback_sponsorblock" label="30186">
                 <setting id="sponsorblock" type="boolean" label="30187" help="30188">
