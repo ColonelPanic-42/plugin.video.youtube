@@ -232,6 +232,7 @@ def _subtitle(video_id, index, fmt='vtt'):
             break
     return empty
 
+
 def wanted_port():
     """The port the user asked for: the setting, read fresh (it can change while the service runs)."""
     try:

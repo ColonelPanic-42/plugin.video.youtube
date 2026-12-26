@@ -55,8 +55,31 @@ def test_all_tracks_strips_uploaded_positioning(monkeypatch):
     assert subtitle_response(monkeypatch, generated=False) == CENTERED
 
 
-def test_no_track_selection_disables_stripping(monkeypatch):
+def test_missing_track_selection_disables_stripping(monkeypatch):
     assert subtitle_response(monkeypatch, generated=True) == POSITIONED
+
+
+def test_positioning_settings_use_fork_owned_strings_and_asr_default():
+    import xml.etree.ElementTree as ET
+
+    path = os.path.join(xbmcaddon.ADDON_PATH, 'resources', 'settings.xml')
+    settings = {setting.get('id'): setting for setting in ET.parse(path).getroot().iter('setting')}
+    positioning = settings['subs_strip_positioning']
+    tracks = settings['subs_strip_positioning_tracks']
+
+    assert (positioning.get('label'), positioning.get('help'), positioning.findtext('default')) == \
+        ('30900', '30901', 'none')
+    assert [option.text for option in positioning.iter('option')] == ['none', 'youtube', 'all']
+    assert (tracks.get('label'), tracks.get('help'), tracks.findtext('default')) == \
+        ('30904', '30905', 'asr')
+    assert [option.text for option in tracks.iter('option')] == ['asr', 'all']
+    assert [option.get('label') for option in positioning.iter('option')] == ['30234', '30902', '30903']
+    assert [option.get('label') for option in tracks.iter('option')] == ['30906', '30907']
+
+    strings = os.path.join(xbmcaddon.ADDON_PATH, 'resources', 'language', 'resource.language.en_gb', 'strings.po')
+    with open(strings, encoding='utf-8') as handle:
+        catalog = handle.read()
+    assert all('msgctxt "#3090%d"' % number in catalog for number in range(8))
 
 
 def test_ttml_is_never_rewritten(monkeypatch):

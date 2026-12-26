@@ -544,14 +544,14 @@
                     </dependencies>
                     <control type="list" format="string"/>
                 </setting>
-                <setting id="subs_strip_positioning" type="string" label="30444" help="30445">
+                <setting id="subs_strip_positioning" type="string" label="30900" help="30901">
                     <level>1</level>
                     <default>none</default>
                     <constraints>
                         <options>
                             <option label="30234">none</option>
-                            <option label="30446">youtube</option>
-                            <option label="30447">all</option>
+                            <option label="30902">youtube</option>
+                            <option label="30903">all</option>
                         </options>
                     </constraints>
                     <dependencies>
@@ -559,14 +559,13 @@
                     </dependencies>
                     <control type="list" format="string"/>
                 </setting>
-                <setting id="subs_strip_positioning_tracks" type="string" label="30448" help="30449">
+                <setting id="subs_strip_positioning_tracks" type="string" label="30904" help="30905">
                     <level>1</level>
-                    <default>none</default>
+                    <default>asr</default>
                     <constraints>
                         <options>
-                            <option label="30234">none</option>
-                            <option label="30450">asr</option>
-                            <option label="30451">all</option>
+                            <option label="30906">asr</option>
+                            <option label="30907">all</option>
                         </options>
                     </constraints>
                     <dependencies>
