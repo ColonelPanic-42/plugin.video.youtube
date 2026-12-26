@@ -455,7 +455,7 @@ def _translated_subtitles(renderer, source, native, translate_to, fmt='vtt'):
         lang = _translatable_code(wanted, translatable)
         if lang:
             yield {'lang': lang, 'label': '%s (%s)' % (names.get(lang) or lang, 'auto-translated'),
-                   'kind': 'translated', 'format': fmt,
+                   'kind': 'translated', 'source_kind': source.get('kind', ''), 'format': fmt,
                    'url': source['baseUrl'] + '&fmt=%s&tlang=%s' % (fmt, lang)}
 
 

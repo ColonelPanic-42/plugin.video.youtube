@@ -1529,3 +1529,35 @@ msgstr ""
 msgctxt "#30443"
 msgid "Leave the same entries out of a video's menu in the TV interface."
 msgstr ""
+
+msgctxt "#30900"
+msgid "Strip WebVTT positioning"
+msgstr ""
+
+msgctxt "#30901"
+msgid "Removes positioning instructions before Kodi reads WebVTT subtitles. YouTube's automatic pair removes only align:start and position:0% when they appear together, the pair YouTube adds to many auto-generated tracks; All positioning removes every align and position value. Applies in InputStream Adaptive and InputStream SABR playback."
+msgstr ""
+
+msgctxt "#30902"
+msgid "YouTube's automatic pair"
+msgstr ""
+
+msgctxt "#30903"
+msgid "All positioning"
+msgstr ""
+
+msgctxt "#30904"
+msgid "Strip positioning from"
+msgstr ""
+
+msgctxt "#30905"
+msgid "Auto-generated subtitles include machine translations of auto-generated tracks. This only changes WebVTT subtitles; TTML is passed through unchanged."
+msgstr ""
+
+msgctxt "#30906"
+msgid "Auto-generated subtitles"
+msgstr ""
+
+msgctxt "#30907"
+msgid "All subtitles"
+msgstr ""

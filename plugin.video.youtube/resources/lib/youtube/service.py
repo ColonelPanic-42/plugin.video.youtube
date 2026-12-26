@@ -38,6 +38,7 @@ from . import (
     relay,
     sabr,
     sponsorblock,
+    vttposition,
     watchlater,
     widescreen,
 )
@@ -216,7 +217,11 @@ def _subtitle(video_id, index, fmt='vtt'):
     for attempt in range(2):
         try:
             _, body = http.request(urls[index], headers={'User-Agent': info.get('ua', '')}, timeout=15)
-            return body if body.lstrip().startswith(starts) else empty
+            if body.lstrip().startswith(starts):
+                return vttposition.normalize_track(body, fmt, info, index,
+                                                   kodi.setting('subs_strip_positioning'),
+                                                   kodi.setting('subs_strip_positioning_tracks'))
+            return empty
         except http.HTTPError as exc:
             kodi.log('subtitle %s/%d: HTTP %s' % (video_id, index, exc.status))
             if exc.status != 429 or attempt:

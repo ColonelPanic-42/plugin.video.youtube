@@ -49,6 +49,7 @@ from . import (
     seekpreview,
     sponsorblock,
     v7bookmarks,
+    vttposition,
     watchlater,
 )
 from .innertube import TV, WATCH_LATER, InnerTube, InnerTubeError
@@ -527,7 +528,8 @@ def _proxy_subtitles(video_id, subs, ua, port):
     """Point subtitles at the local server, which retries YouTube's rate limits (429 on translated
     tracks) and returns an empty track instead of an error."""
     with open(kodi.temp_file('%s.subs.json' % video_id), 'w', encoding='utf-8') as handle:
-        json.dump({'ua': ua, 'urls': [s['url'] for s in subs]}, handle)
+        json.dump({'ua': ua, 'urls': [s['url'] for s in subs],
+                   'generated': [vttposition.generated_track(s) for s in subs]}, handle)
     for index, sub in enumerate(subs):
         extension = mpd.SUBTITLE_FORMATS[sub.get('format', 'vtt')][1]
         sub['url'] = 'http://127.0.0.1:%s/sub/%s/%d.%s' % (port, video_id, index, extension)
