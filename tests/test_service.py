@@ -254,24 +254,3 @@ def test_a_broken_track_becomes_an_empty_one_in_its_format(one_subtitle):
     assert service._subtitle('abcdefghijk', 0, 'ttml') == service.SUBTITLE_REPLIES['ttml'][2]
     assert service._subtitle('abcdefghijk', 0, 'vtt') == b'WEBVTT\n\n'
     assert service.SUBTITLE.match('/sub/abcdefghijk/0.ttml').group(3) == 'ttml'
-
-
-def test_a_tv_sabr_reload_asks_for_a_token_with_the_tv_client(httpd, monkeypatch):
-    import urllib.parse
-    import urllib.request
-
-    from test_sabr import RESP
-
-    from resources.lib.youtube import po_token
-
-    monkeypatch.setattr(service.InnerTube, 'player_reload', lambda self, video_id, client_key, token=None: RESP)
-    asked = []
-
-    def token(resp, client):
-        asked.append(client)
-        return 'dG9rZW4'
-    monkeypatch.setattr(po_token, 'token', token)
-    assert httpd.start(free_port())
-    with urllib.request.urlopen('http://127.0.0.1:%d/sabr/abcdefghijk/tv' % httpd.port, timeout=5) as resp:
-        reply = urllib.parse.parse_qs(resp.read().decode('utf-8'))
-    assert asked == [service.TV] and reply['po_token'] == ['dG9rZW4']

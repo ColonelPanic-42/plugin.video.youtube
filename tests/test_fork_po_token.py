@@ -4,12 +4,21 @@ from http.client import IncompleteRead
 
 import pytest
 import xbmcaddon
+import xbmcgui
 from test_sabr import FORMATS, RESP
+from test_service import free_port
 
-from resources.lib.youtube import http, innertube, po_token, sabr
+from resources.lib.youtube import http, innertube, po_token, sabr, service
 
 TV = innertube.TV
 TOKEN = 'dG9rZW4'
+
+
+@pytest.fixture
+def httpd():
+    instance = service.Httpd(xbmcgui.Window(10000))
+    yield instance
+    instance.stop()
 
 
 def answer_body(token=TOKEN):
@@ -81,6 +90,23 @@ def test_an_unreachable_or_truncated_service_only_leaves_playback_without_a_toke
         raise exc
     monkeypatch.setattr(http, 'send', offline)
     assert po_token.token(RESP, TV) is None
+
+
+def test_a_tv_sabr_reload_asks_for_a_token_with_the_tv_client(httpd, monkeypatch):
+    import urllib.parse
+    import urllib.request
+
+    monkeypatch.setattr(service.InnerTube, 'player_reload', lambda self, video_id, client_key, token=None: RESP)
+    asked = []
+
+    def token(resp, client):
+        asked.append(client)
+        return TOKEN
+    monkeypatch.setattr(po_token, 'token', token)
+    assert httpd.start(free_port())
+    with urllib.request.urlopen('http://127.0.0.1:%d/sabr/abcdefghijk/tv' % httpd.port, timeout=5) as resp:
+        reply = urllib.parse.parse_qs(resp.read().decode('utf-8'))
+    assert asked == [service.TV] and reply['po_token'] == [TOKEN]
 
 
 def test_the_sabr_list_item_carries_the_token_it_is_given():
