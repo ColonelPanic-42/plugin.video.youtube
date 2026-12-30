@@ -12,7 +12,7 @@ import random
 import string
 import time
 
-from . import auth, http, kodi, mediaprobe, sts
+from . import auth, http, kodi, mediaprobe, po_token, sts
 from .parser import text, walk_dicts
 
 API = 'https://www.youtube.com/youtubei/v1/'
@@ -44,6 +44,15 @@ TV = {
 # Only for the history's stats addresses (player_tracking): on 2026-11-29 TV's own player request answered
 # UNPLAYABLE ("The page needs to be reloaded."), without them, while the same request as an older TV app on a
 # Samsung TV answered OK with them. yt-dlp's tv_samsung client uses the same identity.
+# The smart-TV identity TypeType uses for a living-room-attested TVHTML5 player session. It is kept separate
+# from TV, whose Cobalt identity drives the menus: the token service's BotGuard browser uses this user agent,
+# and the player request, inputstream.sabr and TV page/player-script fetches must agree with it.
+TV_PLAYER = dict(TV,
+                 context=dict(TV['context'], clientVersion='7.20260901.15.00', clientScreen='WATCH',
+                              acceptLanguage='en-US', acceptRegion='US', utcOffsetMinutes='0'),
+                 ua='Mozilla/5.0 (SMART-TV; X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) '
+                    'Chrome/90.0.4430.85 Safari/537.36')
+
 TV_HISTORY = dict(TV, key='tv_history',
                   context=dict(TV['context'], clientVersion='5.20260707', deviceMake='Samsung', deviceModel='UKS9800',
                                osName='Tizen', osVersion='2.4.0'),
@@ -187,12 +196,12 @@ class InnerTube:
     def signed_in():
         return auth.active_account()[0] is not None
 
-    def _post(self, endpoint, body, client, use_auth=True, visitor=True, retry=True, api=API):
+    def _post(self, endpoint, body, client, use_auth=True, visitor=True, retry=True, api=API, visitor_data=None):
         headers = _client_headers(client)
         context_client = dict(client['context'], hl=_youtube_language(self.hl, self.gl), gl=self.gl,
                               userAgent=client['ua'])
         if visitor:
-            self._add_visitor(headers, context_client)
+            self._add_visitor(headers, context_client, visitor_data)
         token = _access_token() if use_auth else None
         if token:
             headers['Authorization'] = 'Bearer ' + token
@@ -204,10 +213,11 @@ class InnerTube:
         except http.HTTPError as exc:
             if not (retry and self._recover(exc, endpoint, bool(token), visitor)):
                 raise _api_error(exc) from exc
-        return self._post(endpoint, body, client, use_auth, visitor, retry=False, api=api)
+        return self._post(endpoint, body, client, use_auth, visitor, retry=False, api=api,
+                          visitor_data=visitor_data)
 
-    def _add_visitor(self, headers, context_client):
-        visitor_data = self.visitor_data()
+    def _add_visitor(self, headers, context_client, visitor_data=None):
+        visitor_data = visitor_data or self.visitor_data()
         if visitor_data:
             context_client['visitorData'] = visitor_data
             headers['X-Goog-Visitor-Id'] = visitor_data
@@ -455,9 +465,19 @@ class InnerTube:
         plays what the account may watch, members-only videos included; its streams are SABR only, and their
         address carries n, which inputstream.sabr solves with that script. With the server's reload token for a
         reload. The address is None when the TV player can't be read."""
-        player_url, timestamp = sts.tv_player(TV['ua'], priority=http.FOREGROUND)
-        body = _with_reload_token(tv_player_body(video_id, timestamp), token)
-        return self._post('player', body, TV, use_auth=True), player_url
+        token_session = po_token.session(video_id)
+        client = TV
+        if token_session:
+            context = dict(TV_PLAYER['context'],
+                           tvAppInfo={'livingRoomPoTokenId': token_session['living_room_id']})
+            client = dict(TV_PLAYER, context=context)
+        player_url, timestamp = sts.tv_player(client['ua'], priority=http.FOREGROUND)
+        body = _with_reload_token(tv_player_body(video_id, timestamp, token_session), token)
+        resp = self._post('player', body, client, use_auth=True,
+                          visitor_data=token_session.get('visitor_data') if token_session else None)
+        if token_session:
+            po_token.attach(resp, token_session, client)
+        return resp, player_url
 
     def player(self, video_id):
         """Returns (player_response, client). Raises InnerTubeError when nothing is playable."""
@@ -644,12 +664,18 @@ def new_cpn():
     return ''.join(random.choice(CPN_CHARS) for _ in range(16))
 
 
-def tv_player_body(video_id, timestamp=None):
+def tv_player_body(video_id, timestamp=None, po_session=None):
     """The TV player request's body for playing: with the TV player's signatureTimestamp when it's known (see
-    sts), without which YouTube's stream addresses are refused whatever their n becomes."""
+    sts), without which YouTube's stream addresses are refused whatever their n becomes. A living-room token
+    session uses the smart-TV playback shape YouTube expects with that attestation."""
     body = _player_body(video_id, new_cpn(), TV)
+    playback = body['playbackContext']['contentPlaybackContext']
     if timestamp:
-        body['playbackContext']['contentPlaybackContext']['signatureTimestamp'] = timestamp
+        playback['signatureTimestamp'] = timestamp
+    if po_session:
+        playback.update({'lactMilliseconds': 60000, 'isInlinePlaybackNoAd': True})
+        body['playbackContext']['devicePlaybackCapabilities'] = {'supportsVp9Encoding': True, 'supportXhr': False}
+        body['serviceIntegrityDimensions'] = {'poToken': po_session['token']}
     return body
 
 

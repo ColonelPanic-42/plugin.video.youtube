@@ -29,11 +29,11 @@ streams are SABR only and whose addresses carry n; inputstream.sabr 21.1.0 and l
 player script's address (player_url; see solves_n and router.Plugin._tv_fallback). That needs only
 inputstream.sabr installed, not the sabr_playback setting: it plays what wouldn't play at all.
 
-YouTube can ask such a stream for a PO token. With the po_token_service setting naming a
-bgutil-ytdlp-pot-provider server, the play route asks it for a WebPO token and passes it as
-inputstream.sabr.po_token; a reload asks again and includes the fresh token. That attestation is web-family
-only, so Android and iOS playback is unchanged. A missing or failing service only leaves playback as it was
-without a token (see po_token.py)."""
+YouTube can ask such a stream for a PO token. With the po_token_service setting naming a TypeType-Token
+server, the TV player request carries its living-room token, token id and visitor id, and playback passes the
+same token as inputstream.sabr.po_token; a reload carries the token its fresh player response was authorized
+with. That attestation is specific to the TV player, so Android and iOS playback is unchanged. A missing or
+failing service only leaves playback as it was without a token (see po_token.py)."""
 import re
 import urllib.parse
 

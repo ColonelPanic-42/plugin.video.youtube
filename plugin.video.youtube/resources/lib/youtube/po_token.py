@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 plugin.video.youtube
-"""Optional proof-of-origin (PO) tokens from a bgutil-ytdlp-pot-provider service.
+"""Optional TVHTML5 proof-of-origin (PO) tokens from a TypeType-Token service.
 
-YouTube can ask a SABR stream for a PO token, an attestation inputstream.sabr does not generate. The bgutil
-service generates BotGuard (WebPO) tokens outside Kodi and exposes them over a small HTTP API. These tokens are
-for the web-family clients only: Android and iOS attest through different platform machinery.
+YouTube can ask the signed-in TV player's SABR stream for a PO token, an attestation inputstream.sabr does not
+generate. The TV player does not use the video- or visitor-bound WebPO tokens bgutil-ytdlp-pot-provider mints:
+its token is minted for the TV app's living-room token id, and the player request must carry that id, the token
+and the same visitor id. TypeType-Token's /tv-token endpoint mints those outside Kodi in a real browser session.
 
-The service is queried directly, not through the add-on's Google request broker: it is the viewer's own
-network infrastructure, often plain HTTP on a LAN, and failure here must never make playback worse than having
-no token service configured.
+The service is queried directly, not through the add-on's Google request broker: it is the viewer's own network
+infrastructure, often plain HTTP on a LAN, and failure here must never make playback worse than having no token
+service configured.
 """
 import json
 import urllib.parse
@@ -17,24 +18,17 @@ from http.client import HTTPException
 from . import http, kodi
 
 SETTING = 'po_token_service'
-ENDPOINT = '/get_pot'
+ENDPOINT = '/tv-token'
 TIMEOUT = 10
-# yt_dlp.extractor.youtube.pot.utils.WEBPO_CLIENTS: BotGuard/WebPO applies to these web-family clients.
-WEBPO_CLIENTS = {
-    'WEB',
-    'MWEB',
-    'TVHTML5',
-    'WEB_EMBEDDED_PLAYER',
-    'WEB_CREATOR',
-    'WEB_REMIX',
-    'TVHTML5_SIMPLY',
-    'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-}
+# Internal player-response keys carrying the token session and client identity the response was authorized with.
+# They let playback hand the same token/client to inputstream.sabr without minting a second, mismatched one.
+RESPONSE_SESSION = '_po_token_session'
+RESPONSE_CLIENT = '_po_token_client'
 
 
 def endpoint():
-    """The configured service's get_pot address; None when disabled or unusable. A host without a scheme is
-    read as HTTP, and either the service's base address or its /get_pot address is accepted."""
+    """The configured service's /tv-token address; None when disabled or unusable. A host without a scheme is
+    read as HTTP, and either the service's base address or its /tv-token address is accepted."""
     raw = kodi.setting(SETTING).strip()
     if not raw:
         return None
@@ -53,41 +47,42 @@ def endpoint():
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, '', ''))
 
 
-def _context(resp, client):
-    """The InnerTube client context bgutil expects, with the player response's visitor id when it has one."""
-    context = dict(client.get('context') or {})
-    if client.get('ua'):
-        context.setdefault('userAgent', client['ua'])
-    visitor = resp.get('responseContext', {}).get('visitorData')
-    if visitor:
-        context.setdefault('visitorData', visitor)
-    return context
-
-
-def token(resp, client):
-    """A PO token for this player response's video and web-family client, or None. Asking is synchronous but
-    strictly best-effort: an absent, unreachable or broken service only leaves playback as it was without one."""
-    if not client or (client.get('context') or {}).get('clientName') not in WEBPO_CLIENTS:
-        return None
-    video_id = resp.get('videoDetails', {}).get('videoId')
+def session(video_id):
+    """The service's TV token session, or None. The token is not video-bound; `video_id` only keeps log lines
+    specific. Asking is synchronous but strictly best-effort: an absent, unreachable or broken service leaves
+    playback as it was without one."""
     url = endpoint()
-    if not (video_id and url):
+    if not url:
         return None
-    payload = {
-        'content_binding': video_id,
-        'innertube_context': {'client': _context(resp, client)},
-    }
     try:
-        _, body = http.send(url, data=json.dumps(payload).encode('utf-8'),
-                            headers={'Content-Type': 'application/json'}, method='POST', timeout=TIMEOUT,
-                            use_proxy=False)
+        _, body = http.send(url, headers={'Accept': 'application/json'}, timeout=TIMEOUT, use_proxy=False)
         answer = json.loads(body.decode('utf-8')) if body else {}
     except (http.HTTPError, HTTPException, EOFError, OSError, ValueError, TypeError) as exc:
         kodi.log('PO token service failed for %s: %s' % (video_id, exc))
         return None
-    token = answer.get('poToken') if isinstance(answer, dict) else None
-    if isinstance(token, str) and token:
-        kodi.log('PO token service answered for %s' % video_id)
-        return token
-    kodi.log('PO token service gave no token for %s' % video_id)
+    if isinstance(answer, dict):
+        token = answer.get('poToken')
+        visitor = answer.get('visitorData')
+        living_room = answer.get('livingRoomPoTokenId')
+        if all(isinstance(value, str) and value for value in (token, visitor, living_room)):
+            kodi.log('PO token service answered for %s' % video_id)
+            return {'token': token, 'visitor_data': visitor, 'living_room_id': living_room}
+    kodi.log('PO token service gave no usable TV token for %s' % video_id)
     return None
+
+
+def attach(resp, token_session, client):
+    """Mark a player response with the token session and client identity it was authorized with."""
+    resp[RESPONSE_SESSION] = token_session
+    resp[RESPONSE_CLIENT] = client
+
+
+def embedded(resp):
+    """(token session, client) embedded in a player response by attach; (None, None) when absent."""
+    return resp.get(RESPONSE_SESSION), resp.get(RESPONSE_CLIENT)
+
+
+def embedded_token(resp):
+    """The PO token a player response was authorized with, or None."""
+    token_session = resp.get(RESPONSE_SESSION)
+    return token_session.get('token') if token_session else None
