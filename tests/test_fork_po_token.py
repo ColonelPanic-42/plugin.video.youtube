@@ -1,5 +1,6 @@
 """Optional PO token service integration (see po_token.py)."""
 import json
+from http.client import IncompleteRead
 
 import pytest
 import xbmcaddon
@@ -71,11 +72,13 @@ def test_a_bad_answer_only_leaves_playback_without_a_token(monkeypatch, body):
     assert po_token.token(RESP, TV) is None
 
 
-def test_an_unreachable_service_only_leaves_playback_without_a_token(monkeypatch):
+@pytest.mark.parametrize('exc', [http.HTTPError(0, b'', 'http://docker-host:4416/get_pot'),
+                                 IncompleteRead(b'{"poToken"'), EOFError()])
+def test_an_unreachable_or_truncated_service_only_leaves_playback_without_a_token(monkeypatch, exc):
     xbmcaddon.SETTINGS[po_token.SETTING] = 'http://docker-host:4416'
 
     def offline(*args, **kwargs):
-        raise http.HTTPError(0, b'', 'http://docker-host:4416/get_pot')
+        raise exc
     monkeypatch.setattr(http, 'send', offline)
     assert po_token.token(RESP, TV) is None
 

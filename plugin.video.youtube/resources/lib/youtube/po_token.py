@@ -12,6 +12,7 @@ no token service configured.
 """
 import json
 import urllib.parse
+from http.client import HTTPException
 
 from . import http, kodi
 
@@ -81,7 +82,7 @@ def token(resp, client):
                             headers={'Content-Type': 'application/json'}, method='POST', timeout=TIMEOUT,
                             use_proxy=False)
         answer = json.loads(body.decode('utf-8')) if body else {}
-    except (http.HTTPError, OSError, ValueError, TypeError) as exc:
+    except (http.HTTPError, HTTPException, EOFError, OSError, ValueError, TypeError) as exc:
         kodi.log('PO token service failed for %s: %s' % (video_id, exc))
         return None
     token = answer.get('poToken') if isinstance(answer, dict) else None
