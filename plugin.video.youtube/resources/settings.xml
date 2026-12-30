@@ -884,6 +884,18 @@
                     <control type="toggle"/>
                 </setting>
             </group>
+            <group id="advanced_po_token" label="30910">
+                <setting id="po_token_service" type="string" label="30908" help="30909">
+                    <level>2</level>
+                    <default></default>
+                    <constraints>
+                        <allowempty>true</allowempty>
+                    </constraints>
+                    <control type="edit" format="string">
+                        <heading>30908</heading>
+                    </control>
+                </setting>
+            </group>
             <group id="advanced_debug" label="30401">
                 <setting id="debug_logging" type="integer" label="30402" help="30406">
                     <level>0</level>

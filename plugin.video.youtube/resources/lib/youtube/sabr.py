@@ -27,7 +27,13 @@ the same client again and answers with the new address (see reload_reply).
 When the app clients refuse a video, a signed-in viewer's video can still play from the TV player, whose
 streams are SABR only and whose addresses carry n; inputstream.sabr 21.1.0 and later solve it, given the TV
 player script's address (player_url; see solves_n and router.Plugin._tv_fallback). That needs only
-inputstream.sabr installed, not the sabr_playback setting: it plays what wouldn't play at all."""
+inputstream.sabr installed, not the sabr_playback setting: it plays what wouldn't play at all.
+
+YouTube can ask such a stream for a PO token. With the po_token_service setting naming a TypeType-Token
+server, the TV player request carries its living-room token, token id and visitor id, and playback passes the
+same token as inputstream.sabr.po_token; a reload carries the token its fresh player response was authorized
+with. That attestation is specific to the TV player, so Android and iOS playback is unchanged. A missing or
+failing service only leaves playback as it was without a token (see po_token.py)."""
 import re
 import urllib.parse
 
@@ -137,9 +143,11 @@ def reload_address(port, video_id, client_key):
     return 'http://127.0.0.1:%s%s%s/%s' % (port, PATH, video_id, client_key)
 
 
-def list_item(resp, client, offered_videos, offered_audios, video, audio, reload_url, player_url=None):
+def list_item(resp, client, offered_videos, offered_audios, video, audio, reload_url, player_url=None,
+              po_token=None):
     """The ListItem inputstream.sabr plays the response's SABR address from, or None without one. `player_url`
-    is the player script whose n inputstream.sabr solves, for an address that carries n."""
+    is the player script whose n inputstream.sabr solves, for an address that carries n; `po_token` is the
+    proof-of-origin token YouTube may ask the stream for."""
     url, config = streaming(resp)
     if not (url and config):
         return None
@@ -157,6 +165,7 @@ def list_item(resp, client, offered_videos, offered_audios, video, audio, reload
         'user_agent': client['ua'],
         'reload_url': reload_url,
         'player_url': player_url,
+        'po_token': po_token,
     }
     for name, value in properties.items():
         if value:
@@ -164,9 +173,13 @@ def list_item(resp, client, offered_videos, offered_audios, video, audio, reload
     return li
 
 
-def reload_reply(resp):
-    """The form-encoded reply to a reload from a fresh player response, or None when it has no SABR address."""
+def reload_reply(resp, po_token=None):
+    """The form-encoded reply to a reload from a fresh player response, or None when it has no SABR address.
+    `po_token` is a fresh proof-of-origin token when the configured service has one."""
     url, config = streaming(resp)
     if not (url and config):
         return None
-    return urllib.parse.urlencode({'url': url, 'ustreamer_config': config})
+    reply = {'url': url, 'ustreamer_config': config}
+    if po_token:
+        reply['po_token'] = po_token
+    return urllib.parse.urlencode(reply)

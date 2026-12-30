@@ -32,6 +32,7 @@ from . import (
     overlay,
     pages,
     playback,
+    po_token,
     proxy,
     rating,
     related,
@@ -169,7 +170,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (InnerTubeError, http.HTTPError) as exc:
             kodi.log('SABR reload for %s failed: %s' % (video_id, exc))
             resp = None
-        reply = sabr.reload_reply(resp) if resp else None
+        reply = sabr.reload_reply(resp, po_token.embedded_token(resp)) if resp else None
         if reply is None:
             self.send_error(502)
             return
