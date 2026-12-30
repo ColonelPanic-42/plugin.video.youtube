@@ -32,6 +32,7 @@ from . import (
     overlay,
     pages,
     playback,
+    po_token,
     proxy,
     rating,
     related,
@@ -42,7 +43,7 @@ from . import (
     watchlater,
     widescreen,
 )
-from .innertube import InnerTube, InnerTubeError
+from .innertube import PLAYER_CLIENTS, TV, InnerTube, InnerTubeError
 
 PORT_PROPERTY = http.PORT_PROPERTY
 # Default port: not 50152, the default of earlier plugin.video.youtube versions, and above Linux's ephemeral
@@ -169,7 +170,8 @@ class _Handler(BaseHTTPRequestHandler):
         except (InnerTubeError, http.HTTPError) as exc:
             kodi.log('SABR reload for %s failed: %s' % (video_id, exc))
             resp = None
-        reply = sabr.reload_reply(resp) if resp else None
+        client = TV if client_key == TV['key'] else next((c for c in PLAYER_CLIENTS if c['key'] == client_key), None)
+        reply = sabr.reload_reply(resp, po_token.token(resp, client)) if resp else None
         if reply is None:
             self.send_error(502)
             return

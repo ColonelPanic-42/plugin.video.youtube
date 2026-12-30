@@ -798,6 +798,18 @@
                     </control>
                 </setting>
             </group>
+            <group id="advanced_po_token" label="30910">
+                <setting id="po_token_service" type="string" label="30908" help="30909">
+                    <level>2</level>
+                    <default></default>
+                    <constraints>
+                        <allowempty>true</allowempty>
+                    </constraints>
+                    <control type="edit" format="string">
+                        <heading>30908</heading>
+                    </control>
+                </setting>
+            </group>
             <group id="advanced_network" label="30205">
                 <setting id="proxy_type" type="integer" label="30206" help="30207">
                     <level>2</level>

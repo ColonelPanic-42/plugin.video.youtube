@@ -1561,3 +1561,15 @@ msgstr ""
 msgctxt "#30907"
 msgid "All subtitles"
 msgstr ""
+
+msgctxt "#30908"
+msgid "PO token service URL"
+msgstr ""
+
+msgctxt "#30909"
+msgid "Optional address of a bgutil-ytdlp-pot-provider server, such as http://server:4416. When set, the add-on asks it for a proof-of-origin token for SABR streams from YouTube's TV and web clients and hands the token to InputStream SABR, including when the stream address is reloaded. Leave empty to disable. The service has no authentication of its own: keep it on your own network."
+msgstr ""
+
+msgctxt "#30910"
+msgid "PO token service"
+msgstr ""

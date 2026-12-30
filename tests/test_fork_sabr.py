@@ -24,7 +24,7 @@ from test_sabr import (
     play_refused,
 )
 
-from resources.lib.youtube import innertube, livedash, mediaprobe, router, sabr
+from resources.lib.youtube import innertube, livedash, mediaprobe, po_token, router, sabr
 
 
 @pytest.fixture
@@ -70,6 +70,12 @@ def test_media_probe_refusals_use_the_tv_player_without_app_sabr(monkeypatch, sa
     ok, li = play_refused(monkeypatch, ProbeRefusedApi)
     assert ok and li.path == TV_SABR_URL and li.properties['inputstream'] == 'inputstream.sabr'
     assert li.properties['inputstream.sabr.player_url'] == TV_PLAYER
+
+
+def test_the_tv_fallback_passes_a_minted_po_token_to_inputstream_sabr(monkeypatch, sabr_on, solves_n):
+    monkeypatch.setattr(po_token, 'token', lambda resp, client: 'dG9rZW4' if client == innertube.TV else None)
+    ok, li = play_refused(monkeypatch, ProbeRefusedApi)
+    assert ok and li.properties['inputstream.sabr.po_token'] == 'dG9rZW4'
 
 
 class ProbeRefusedSabrApi(RefusedApi):

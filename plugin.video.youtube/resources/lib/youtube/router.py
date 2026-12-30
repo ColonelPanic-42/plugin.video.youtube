@@ -42,6 +42,7 @@ from . import (
     parser,
     playback,
     playbackfallback,
+    po_token,
     qr,
     rating,
     relay,
@@ -2255,7 +2256,8 @@ class Plugin(pages.Pages):
             videos = [sabr.best_video(videos)]  # one quality, the best allowed (see sabr.py)
         port = xbmcgui.Window(10000).getProperty(http.PORT_PROPERTY)
         li = sabr.list_item(resp, client, videos, audios, sabr.start_video(videos), audio,
-                            sabr.reload_address(port, video_id, client['key']), player_url)
+                            sabr.reload_address(port, video_id, client['key']), player_url,
+                            po_token.token(resp, client))
         if li is None:
             kodi.log('no SABR address for %s, playing it with inputstream.adaptive' % video_id)
             return None
