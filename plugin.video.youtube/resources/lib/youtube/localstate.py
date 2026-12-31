@@ -251,16 +251,39 @@ def _seed_state(value):
         return None
 
 
+def _seed_progress(value):
+    """A seed entry's original YouTube percentage, or None when absent or malformed."""
+    try:
+        percent = int(value.get('watched_pct'))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return percent if 0 <= percent <= 100 else None
+
+
 def _seeds():
     raw = kodi.load_json(SEEDS_FILE, {})
     if not isinstance(raw, dict):
-        return {}
+        return {}, {}
     seeds = {}
+    percentages = {}
     for video_id, value in raw.items():
         state = _seed_state(value)
         if isinstance(video_id, str) and state is not None:
             seeds[video_id] = state
-    return seeds
+            percent = _seed_progress(value)
+            if percent is not None:
+                percentages[video_id] = percent
+    return seeds, percentages
+
+
+def _seed_data(seeds, percentages):
+    data = {}
+    for video_id, state in seeds.items():
+        entry = state._asdict()
+        if video_id in percentages:
+            entry['watched_pct'] = percentages[video_id]
+        data[video_id] = entry
+    return data
 
 
 def sync(candidates, threshold, write=None):
@@ -271,7 +294,7 @@ def sync(candidates, threshold, write=None):
     if _mysql_video_database():
         return PlayStates({})  # shared databases cannot be read here; never write them from stale SQLite state
     states = dict(load()._states)
-    seeds = _seeds()
+    seeds, percentages = _seeds()
     write = write or write_state
     changed = False
     seen = set()
@@ -287,12 +310,17 @@ def sync(candidates, threshold, write=None):
         follows_youtube = current is None or (seeded is not None and _same(current, seeded))
         if not follows_youtube or current is not None and _same(current, wanted):
             continue
-        if current is not None and wanted.percent() < current.percent():
-            continue  # a cached page can be older than one already reconciled: progress only moves forward
+        seeded_pct = percentages.get(progress.video_id)
+        if current is not None:
+            if seeded_pct is not None and progress.watched_pct < seeded_pct:
+                continue  # a cached page can be older than one already reconciled: progress only moves forward
+            if seeded_pct is None and wanted.percent() < current.percent():
+                continue  # seeds written before they carried YouTube's percentage only know this ordering
         if write(progress.url, wanted):
             states[progress.video_id] = wanted
             seeds[progress.video_id] = wanted
+            percentages[progress.video_id] = progress.watched_pct
             changed = True
     if changed:
-        kodi.save_json(SEEDS_FILE, {video_id: state._asdict() for video_id, state in seeds.items()})
+        kodi.save_json(SEEDS_FILE, _seed_data(seeds, percentages))
     return PlayStates(states)

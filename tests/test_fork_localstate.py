@@ -164,8 +164,10 @@ def test_the_tv_window_applies_local_state_under_progress_from_this_window():
     assert reset['watched_pct'] == 80
 
 
-def write_seed(video_id, state):
-    kodi.save_json(localstate.SEEDS_FILE, {video_id: state._asdict()})
+def write_seed(video_id, state, watched_pct=None):
+    entry = state._asdict()
+    entry['watched_pct'] = state.percent() if watched_pct is None else watched_pct
+    kodi.save_json(localstate.SEEDS_FILE, {video_id: entry})
 
 
 def progress(video_id, watched=40, duration=100):
@@ -182,7 +184,7 @@ def test_youtube_progress_is_seeded_into_kodi_until_a_local_state_exists():
     assert item['watched_pct'] == 40
     assert written == [(PLAY_URL % 'aaaaaaaaaaa', localstate.PlayState(0, 40.0, 100.0))]
     assert kodi.load_json(localstate.SEEDS_FILE) == {
-        'aaaaaaaaaaa': {'playcount': 0, 'resume': 40.0, 'total': 100.0}}
+        'aaaaaaaaaaa': {'playcount': 0, 'resume': 40.0, 'total': 100.0, 'watched_pct': 40}}
 
 
 def test_youtube_updates_while_kodi_still_holds_the_seeded_state():
@@ -223,6 +225,27 @@ def test_a_mysql_video_database_is_never_written_from_stale_sqlite_state():
     states.apply(item, 'aaaaaaaaaaa')
     assert item['watched_pct'] == 60
     assert written == []
+
+
+def test_raising_the_watched_threshold_reinterprets_an_unchanged_youtube_percentage():
+    write_database([row('aaaaaaaaaaa', 1)])
+    write_seed('aaaaaaaaaaa', localstate.PlayState(1, 0.0, 0.0), watched_pct=90)
+    written = []
+    states = localstate.sync([progress('aaaaaaaaaaa', watched=90)], 95,
+                             write=lambda url, state: written.append((url, state)) or True)
+    item = {'watched_pct': 90}
+    states.apply(item, 'aaaaaaaaaaa')
+    assert item['watched_pct'] == 90
+    assert written == [(PLAY_URL % 'aaaaaaaaaaa', localstate.PlayState(0, 90.0, 100.0))]
+
+
+def test_lowering_the_watched_threshold_reinterprets_an_unchanged_youtube_percentage():
+    write_database([row('aaaaaaaaaaa', None, 90.0, 100.0)])
+    write_seed('aaaaaaaaaaa', localstate.PlayState(0, 90.0, 100.0), watched_pct=90)
+    written = []
+    localstate.sync([progress('aaaaaaaaaaa', watched=90)], 80,
+                    write=lambda url, state: written.append((url, state)) or True)
+    assert written == [(PLAY_URL % 'aaaaaaaaaaa', localstate.PlayState(1, 0.0, 0.0))]
 
 
 def test_a_reset_resume_point_is_a_local_divergence_youtube_cannot_restore():
@@ -344,6 +367,6 @@ def test_malformed_seeds_are_ignored():
     write_database([])
     kodi.save_json(localstate.SEEDS_FILE, {'aaaaaaaaaaa': {'playcount': 'not-a-number'}, 3: {},
                                            'bbbbbbbbbbb': {'playcount': 0, 'resume': 40.0, 'total': 100.0}})
-    assert localstate._seeds() == {'bbbbbbbbbbb': localstate.PlayState(0, 40.0, 100.0)}
+    assert localstate._seeds() == ({'bbbbbbbbbbb': localstate.PlayState(0, 40.0, 100.0)}, {})
     kodi.save_json(localstate.SEEDS_FILE, [])
-    assert localstate._seeds() == {}
+    assert localstate._seeds() == ({}, {})
