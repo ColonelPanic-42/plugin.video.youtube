@@ -138,6 +138,21 @@ def test_tv_playback_progress_replaces_the_bookmark_used_for_the_next_resume():
     assert localstate.resume_position(item, 80) == 0
 
 
+def test_partially_replaying_a_watched_tv_video_keeps_it_watched():
+    win = window.TVWindow()
+    item = video('aaaaaaaaaaa')
+    item['local_state'] = localstate.PlayState(1, 0.0, 0.0)
+    row = model.Row('', [item])
+    screen = model.Screen({}, '', lambda desc: None)
+    screen.rows = [row]
+    win.stack = [screen]
+
+    win._mark_watched('aaaaaaaaaaa', 60, 60.4, 100.0)
+    assert item['local_state'] == localstate.PlayState(1, 60.4, 100.0)
+    assert localstate.watched(item, 80)
+    assert localstate.resume_position(item, 80) == 0
+
+
 def test_the_tv_window_resumes_an_unfinished_bookmark_past_the_threshold(monkeypatch):
     write_database([row('aaaaaaaaaaa', None, 90.0, 100.0)])
     win = window.TVWindow()

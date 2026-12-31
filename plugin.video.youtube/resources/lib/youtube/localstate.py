@@ -112,16 +112,25 @@ def set_tag_state(tag, item, threshold):
             tag.setPlaycount(1)
 
 
-def playback_state(percent, duration, position=0, total=0):
+def playback_state(percent, duration, position=0, total=0, previous=None):
     """The local state represented by observed playback progress."""
+    playcount = 1 if percent >= 100 or previous is not None and previous.playcount > 0 else 0
     if percent >= 100:
-        return PlayState(1, 0.0, 0.0)
+        return PlayState(playcount, 0.0, 0.0)
     if position > 0 and total > 0:
-        return PlayState(0, float(position), float(total))
+        return PlayState(playcount, float(position), float(total))
     if percent > 0 and duration > 0:
         total = float(duration)
-        return PlayState(0, total * percent / 100.0, total)
-    return PlayState(0, 0.0, 0.0)
+        return PlayState(playcount, total * percent / 100.0, total)
+    return PlayState(playcount, 0.0, 0.0)
+
+
+def apply_playback_state(item, state):
+    """Replace an item's local state with observed playback progress, or clear it when there is none."""
+    if state.empty():
+        item.pop('local_state', None)
+    else:
+        item['local_state'] = state
 
 
 def database_file(folder=None):
