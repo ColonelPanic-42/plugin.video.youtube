@@ -1937,6 +1937,7 @@ class Plugin(pages.Pages):
                    'fanart': self._channel_fanart(channel_id) or item['thumb'], 'landscape': item['thumb']})
         li.setProperty('IsPlayable', 'true')
         li.setProperty('youtube.video_id', video_id)
+        li.setProperty('original_listitem_url', localstate.play_url(video_id))
         set_properties(li, fact_properties(item, known))
         in_watch_later = watchlater.tile_listed(item, self.params.get('id') or self.params.get('bid'))
         play_url = url_for('play', v=video_id, wl=1 if in_watch_later else None)

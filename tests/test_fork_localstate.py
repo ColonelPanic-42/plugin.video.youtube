@@ -386,6 +386,13 @@ def test_rendering_a_listing_seeds_youtube_progress(monkeypatch):
     assert li.tag.values['resumepoint'] == (40.0, 100)
 
 
+def test_watch_later_list_items_use_the_canonical_state_url():
+    page_item = video('aaaaaaaaaaa')
+    run('browse', '?id=VLWL')._add_video(page_item, 80)
+    [(_, li, _)] = xbmcplugin.ITEMS[-1:]
+    assert li.properties['original_listitem_url'] == PLAY_URL % 'aaaaaaaaaaa'
+
+
 def test_watch_later_progress_syncs_to_the_same_canonical_url():
     item = video('aaaaaaaaaaa', watched=40)
     candidates = run('browse', '?id=VLWL')._state_candidates([item])
