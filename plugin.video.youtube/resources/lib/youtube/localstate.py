@@ -216,6 +216,8 @@ def sync(candidates, threshold, write=None):
         follows_youtube = current is None or (seeded is not None and _same(current, seeded))
         if not follows_youtube or current is not None and _same(current, wanted):
             continue
+        if current is not None and wanted.percent() < current.percent():
+            continue  # a cached page can be older than one already reconciled: progress only moves forward
         if write(progress.url, wanted):
             states[progress.video_id] = wanted
             seeds[progress.video_id] = wanted

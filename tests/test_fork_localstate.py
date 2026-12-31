@@ -152,6 +152,18 @@ def test_youtube_updates_while_kodi_still_holds_the_seeded_state():
     assert written == [(PLAY_URL % 'aaaaaaaaaaa', localstate.PlayState(0, 60.0, 100.0))]
 
 
+def test_older_cached_youtube_progress_does_not_rewind_a_newer_seed():
+    write_database([row('aaaaaaaaaaa', None, 60.0, 100.0)])
+    write_seed('aaaaaaaaaaa', localstate.PlayState(0, 60.0, 100.0))
+    written = []
+    states = localstate.sync([progress('aaaaaaaaaaa', watched=40)], 80,
+                             write=lambda url, state: written.append((url, state)) or True)
+    item = {'watched_pct': 40}
+    states.apply(item, 'aaaaaaaaaaa')
+    assert item['watched_pct'] == 60
+    assert written == []
+
+
 def test_a_reset_resume_point_is_a_local_divergence_youtube_cannot_restore():
     write_database([row('aaaaaaaaaaa')])  # reset: the file row stays, its resume bookmark is gone
     write_seed('aaaaaaaaaaa', localstate.PlayState(0, 40.0, 100.0))
