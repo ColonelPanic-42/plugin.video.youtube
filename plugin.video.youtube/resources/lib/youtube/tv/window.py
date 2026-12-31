@@ -23,6 +23,7 @@ from .. import (
     kodi,
     localfeed,
     localfeeds,
+    localstate,
     localsubs,
     maintenance,
     pages,
@@ -111,6 +112,7 @@ class TVWindow(xbmcgui.WindowXML):
         self.current_entry = None
         self._described = set()
         self.watched = {}  # video id -> percent watched, for videos played from this window
+        self.local_states = localstate.load()  # underneath it, Kodi's own state wins over YouTube's
         self._plot_timer = None
         self.columns = skin.DEFAULT_COLUMNS  # the tile count it was laid out for
         self.handover = None  # where it was, when it closed to be laid out again
@@ -484,6 +486,8 @@ class TVWindow(xbmcgui.WindowXML):
         video_id = model.video_id_of(item)
         if video_id in self.watched:  # played since YouTube's page was fetched
             item['watched_pct'] = self.watched[video_id]
+        else:
+            self.local_states.apply(item, video_id)
 
     def _tile(self, row, item):
         if item['kind'] == 'comment':
@@ -725,13 +729,14 @@ class TVWindow(xbmcgui.WindowXML):
         the quality first; `other_mode` plays it the other way round from the Audio only setting; `from_start`
         plays a live stream from the start of what YouTube keeps of it rather than the live edge."""
         video_id = router.video_id_of(item)
-        if start is None and item['duration'] and 0 < item['watched_pct'] < self.threshold:
-            resume_at = item['duration'] * item['watched_pct'] // 100
-            choice = xbmcgui.Dialog().contextmenu([resume_label(router.format_time(resume_at)),
-                                                   xbmc.getLocalizedString(12021)])
-            if choice < 0:
-                return
-            start = resume_at if choice == 0 else 0
+        if start is None:
+            resume_at = localstate.resume_position(item, self.threshold)
+            if resume_at:
+                choice = xbmcgui.Dialog().contextmenu([resume_label(router.format_time(resume_at)),
+                                                       xbmc.getLocalizedString(12021)])
+                if choice < 0:
+                    return
+                start = resume_at if choice == 0 else 0
         if other_mode:
             playback.request_mode(video_id, router.other_mode())
         in_watch_later = watchlater.tile_listed(item, self._screen_id())
@@ -777,7 +782,7 @@ class TVWindow(xbmcgui.WindowXML):
                 return
         percent = model.watched_percent(position, total, duration)
         if percent:
-            self._mark_watched(video_id, percent)
+            self._mark_watched(video_id, percent, position, total)
         if related.wanted() and self._ended_since(ends, monitor) and related.nothing_follows(monitor, player):
             self._show_related_after(video_id, title)
         self._reload_history(monitor)
@@ -822,7 +827,7 @@ class TVWindow(xbmcgui.WindowXML):
         """A video's related videos, as a screen titled after the video."""
         self._push(model.Screen({'ep': 'next', 'v': video_id}, title, self._load_page, self._keep()))
 
-    def _mark_watched(self, video_id, percent):
+    def _mark_watched(self, video_id, percent, position=0, total=0):
         """Show new progress on every tile of this video, in place: the tiles are the window's own items."""
         self.watched[video_id] = percent
         known = self.descriptions.get(video_id)
@@ -830,6 +835,9 @@ class TVWindow(xbmcgui.WindowXML):
             for row, index in screen.find_video(video_id):
                 item = row.items[index]
                 item['watched_pct'] = percent
+                state = localstate.playback_state(percent, item['duration'], position, total,
+                                                  item.get('local_state'))
+                localstate.apply_playback_state(item, state)
                 if row.listitems and index < len(row.listitems):
                     li = row.listitems[index]
                     li.setProperty('progress', str(percent))
@@ -1087,7 +1095,10 @@ class TVWindow(xbmcgui.WindowXML):
                     relay.set_art(li, {'fanart': banner})
 
     def _load_page(self, desc):
-        return parser.parse_page(self.pages.fetch(desc))
+        page = parser.parse_page(self.pages.fetch(desc))
+        items = [item for shelf in page.get('shelves', []) for item in shelf['items']]
+        self.local_states = localstate.sync(localstate.candidates(items, model.video_id_of), self.threshold)
+        return page
 
     def _busy(self, on):
         self.setProperty('busy', kodi.string(30170) if on else '')

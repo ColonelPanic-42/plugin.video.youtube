@@ -34,6 +34,7 @@ from . import (
     livedash,
     localfeed,
     localfeeds,
+    localstate,
     localsubs,
     maintenance,
     mpd,
@@ -219,7 +220,7 @@ def _plot_status(item, threshold):
     elif item.get('upcoming'):
         status.append(item['upcoming'])
     status.extend(item['badges'])
-    if item['watched_pct'] >= threshold:
+    if localstate.watched(item, threshold):
         status.append(kodi.string(30142))
     elif item['watched_pct'] > 0:
         status.append(kodi.formatted(30141, item['watched_pct']))
@@ -662,10 +663,7 @@ def _set_video_tag(tag, item, known, threshold):
         tag.setDirectors([item['channel']])
     if item['duration']:
         tag.setDuration(item['duration'])
-        if 0 < item['watched_pct'] < threshold:
-            tag.setResumePoint(item['duration'] * item['watched_pct'] / 100.0, item['duration'])
-    if item['watched_pct'] >= threshold:
-        tag.setPlaycount(1)
+    localstate.set_tag_state(tag, item, threshold)
     if item['badges']:
         tag.setTags(item['badges'])
     if item['views']:
@@ -1841,12 +1839,15 @@ class Plugin(pages.Pages):
         hide_shorts = kodi.setting_bool('hide_shorts')
         keep = pages.item_filter(browse_id)
         threshold = pages.watched_threshold()
+        local_states = localstate.sync(localstate.candidates(items, video_id_of), threshold)
         own = own_channel(items)
         if browse_id == PLAYLISTS_PAGE:
             items = self._playlists_page_items(items, own)
         self._prefetch(items, hide_shorts)
         shown = []
         for item in items:
+            if item['kind'] == 'video':
+                local_states.apply(item, video_id_of(item))
             if not keep(item):
                 continue
             if item['kind'] == 'video':
@@ -1925,6 +1926,7 @@ class Plugin(pages.Pages):
                    'fanart': self._channel_fanart(channel_id) or item['thumb'], 'landscape': item['thumb']})
         li.setProperty('IsPlayable', 'true')
         li.setProperty('youtube.video_id', video_id)
+        li.setProperty('original_listitem_url', localstate.play_url(video_id))
         set_properties(li, fact_properties(item, known))
         in_watch_later = watchlater.tile_listed(item, self.params.get('id') or self.params.get('bid'))
         menu = _video_menu(item, video_id, channel_id, self._signed_in(), in_watch_later, self._subscribed(),
@@ -2076,6 +2078,9 @@ class Plugin(pages.Pages):
         if li is None:
             return self._fail_resolve(kodi.string(30120))
         path = li.getPath()
+        # Playback instructions (a start time, a quality choice, Watch later) are one-shot parameters, not the
+        # video's identity: Kodi writes its play count and resume point against the canonical play URL.
+        li.setProperty('original_listitem_url', localstate.play_url(video_id))
         info = self._play_details(video_id, resp, from_tv=player_url is not None)
         facts = playing_fact_properties(info, self.descriptions.get(video_id))
         set_properties(li, facts)
