@@ -199,6 +199,30 @@ def test_youtube_updates_while_kodi_still_holds_the_seeded_state():
     assert written == [(PLAY_URL % 'aaaaaaaaaaa', localstate.PlayState(0, 60.0, 100.0))]
 
 
+def test_a_profile_mysql_override_without_a_type_keeps_the_system_mysql_type():
+    system = xbmcvfs.translatePath('special://xbmc/system/')
+    profile = xbmcvfs.translatePath('special://profile/')
+    os.makedirs(system, exist_ok=True)
+    os.makedirs(profile, exist_ok=True)
+    with open(os.path.join(system, 'advancedsettings.xml'), 'w') as handle:
+        handle.write('<advancedsettings><videodatabase><type>mysql</type></videodatabase></advancedsettings>')
+    with open(os.path.join(profile, 'advancedsettings.xml'), 'w') as handle:
+        handle.write('<advancedsettings><videodatabase><host>db</host></videodatabase></advancedsettings>')
+    assert localstate._mysql_video_database()
+
+
+def test_a_profile_sqlite_type_overrides_the_system_mysql_type():
+    system = xbmcvfs.translatePath('special://xbmc/system/')
+    profile = xbmcvfs.translatePath('special://profile/')
+    os.makedirs(system, exist_ok=True)
+    os.makedirs(profile, exist_ok=True)
+    with open(os.path.join(system, 'advancedsettings.xml'), 'w') as handle:
+        handle.write('<advancedsettings><videodatabase><type>mysql</type></videodatabase></advancedsettings>')
+    with open(os.path.join(profile, 'advancedsettings.xml'), 'w') as handle:
+        handle.write('<advancedsettings><videodatabase><type>sqlite</type></videodatabase></advancedsettings>')
+    assert not localstate._mysql_video_database()
+
+
 def test_older_cached_youtube_progress_does_not_rewind_a_newer_seed():
     write_database([row('aaaaaaaaaaa', None, 60.0, 100.0)])
     write_seed('aaaaaaaaaaa', localstate.PlayState(0, 60.0, 100.0))

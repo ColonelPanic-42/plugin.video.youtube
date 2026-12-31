@@ -175,8 +175,9 @@ def _mysql_video_database():
         except (OSError, xml.etree.ElementTree.ParseError):
             continue
         database = root.find('videodatabase')
-        if database is not None:
-            mysql = (database.findtext('type') or '').strip().lower() == 'mysql'
+        database_type = database.findtext('type') if database is not None else None
+        if database_type is not None:
+            mysql = database_type.strip().lower() == 'mysql'
     return mysql
 
 
