@@ -409,8 +409,12 @@ def test_watch_later_list_items_use_the_canonical_state_url():
 
 def test_watch_later_progress_syncs_to_the_same_canonical_url():
     item = video('aaaaaaaaaaa', watched=40)
-    candidates = run('browse', '?id=VLWL')._state_candidates([item])
-    assert candidates == [localstate.RemoteProgress('aaaaaaaaaaa', PLAY_URL % 'aaaaaaaaaaa', 40, 100)]
+    nonvideo = {'kind': 'playlist', 'target': {}, 'watched_pct': 100, 'duration': 100}
+    unidentified = video('bbbbbbbbbbb')
+    unidentified['target'] = {}
+    unidentified.pop('id')
+    found = localstate.candidates([item, nonvideo, unidentified], router.video_id_of)
+    assert found == [localstate.RemoteProgress('aaaaaaaaaaa', PLAY_URL % 'aaaaaaaaaaa', 40, 100)]
 
 
 def test_loading_a_tv_page_seeds_youtube_progress(monkeypatch):

@@ -64,6 +64,18 @@ def candidate(item, video_id):
     return RemoteProgress(video_id, play_url(video_id), item['watched_pct'], item['duration'])
 
 
+def candidates(items, video_id_of):
+    """YouTube's progress for the videos listed, keyed by their canonical play URLs."""
+    found = []
+    for item in items:
+        if item['kind'] != 'video':
+            continue
+        video_id = video_id_of(item)
+        if video_id:
+            found.append(candidate(item, video_id))
+    return found
+
+
 class PlayStates:
     """The local states of a page's videos, keyed by video id."""
 

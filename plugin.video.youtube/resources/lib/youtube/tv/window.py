@@ -1096,13 +1096,8 @@ class TVWindow(xbmcgui.WindowXML):
 
     def _load_page(self, desc):
         page = parser.parse_page(self.pages.fetch(desc))
-        candidates = []
-        for shelf in page.get('shelves', []):
-            for item in shelf['items']:
-                video_id = model.video_id_of(item)
-                if video_id:
-                    candidates.append(localstate.candidate(item, video_id))
-        self.local_states = localstate.sync(candidates, self.threshold)
+        items = [item for shelf in page.get('shelves', []) for item in shelf['items']]
+        self.local_states = localstate.sync(localstate.candidates(items, model.video_id_of), self.threshold)
         return page
 
     def _busy(self, on):

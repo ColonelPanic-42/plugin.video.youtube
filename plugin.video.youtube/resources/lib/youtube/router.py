@@ -1839,7 +1839,7 @@ class Plugin(pages.Pages):
         hide_shorts = kodi.setting_bool('hide_shorts')
         keep = pages.item_filter(browse_id)
         threshold = pages.watched_threshold()
-        local_states = localstate.sync(self._state_candidates(items), threshold)
+        local_states = localstate.sync(localstate.candidates(items, video_id_of), threshold)
         own = own_channel(items)
         if browse_id == PLAYLISTS_PAGE:
             items = self._playlists_page_items(items, own)
@@ -1856,17 +1856,6 @@ class Plugin(pages.Pages):
                 self._add_folder_item(item, own)
             shown.append(item)
         return shown
-
-    def _state_candidates(self, items):
-        """YouTube's progress for the videos listed, keyed by their canonical play URLs."""
-        candidates = []
-        for item in items:
-            if item['kind'] != 'video':
-                continue
-            video_id = video_id_of(item)
-            if video_id:
-                candidates.append(localstate.candidate(item, video_id))
-        return candidates
 
     def _prefetch(self, items, hide_shorts):
         """Before anything is drawn: the banners of channels not seen before and, when turned on, the
