@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import urllib.parse
+import xml.etree.ElementTree
 from typing import NamedTuple
 
 import xbmc
@@ -109,6 +110,20 @@ def _prefer(states, video_id, specificity, state):
         states[video_id] = (specificity, state)
 
 
+def _mysql_video_database():
+    """Whether advancedsettings points Kodi's video database at MySQL rather than local SQLite."""
+    for special in ('special://xbmc/system/advancedsettings.xml', 'special://profile/advancedsettings.xml'):
+        path = xbmcvfs.translatePath(special)
+        try:
+            root = xml.etree.ElementTree.parse(path).getroot()
+        except (OSError, xml.etree.ElementTree.ParseError):
+            continue
+        database = root.find('videodatabase')
+        if database is not None and (database.findtext('type') or '').strip().lower() == 'mysql':
+            return True
+    return False
+
+
 def _read_states(path):
     base = 'plugin://%s/play' % kodi.ADDON_ID
     query = """
@@ -200,6 +215,8 @@ def sync(candidates, threshold, write=None):
 
     A video without a Kodi row, or whose Kodi row still equals the state this add-on seeded, follows
     YouTube. Any other Kodi row is the viewer's own divergence and is left alone."""
+    if _mysql_video_database():
+        return PlayStates({})  # shared databases cannot be read here; never write them from stale SQLite state
     states = dict(load()._states)
     seeds = _seeds()
     write = write or write_state

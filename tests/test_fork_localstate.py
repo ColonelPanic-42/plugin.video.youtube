@@ -191,6 +191,22 @@ def test_older_cached_youtube_progress_does_not_rewind_a_newer_seed():
     assert written == []
 
 
+def test_a_mysql_video_database_is_never_written_from_stale_sqlite_state():
+    profile = xbmcvfs.translatePath('special://profile/')
+    os.makedirs(profile, exist_ok=True)
+    with open(os.path.join(profile, 'advancedsettings.xml'), 'w') as handle:
+        handle.write('<advancedsettings><videodatabase><type>mysql</type></videodatabase></advancedsettings>')
+    write_database([row('aaaaaaaaaaa', None, 40.0, 100.0)])
+    write_seed('aaaaaaaaaaa', localstate.PlayState(0, 40.0, 100.0))
+    written = []
+    states = localstate.sync([progress('aaaaaaaaaaa', watched=60)], 80,
+                             write=lambda url, state: written.append((url, state)) or True)
+    item = {'watched_pct': 60}
+    states.apply(item, 'aaaaaaaaaaa')
+    assert item['watched_pct'] == 60
+    assert written == []
+
+
 def test_a_reset_resume_point_is_a_local_divergence_youtube_cannot_restore():
     write_database([row('aaaaaaaaaaa')])  # reset: the file row stays, its resume bookmark is gone
     write_seed('aaaaaaaaaaa', localstate.PlayState(0, 40.0, 100.0))
