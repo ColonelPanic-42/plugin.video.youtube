@@ -1929,13 +1929,12 @@ class Plugin(pages.Pages):
         li.setProperty('original_listitem_url', localstate.play_url(video_id))
         set_properties(li, fact_properties(item, known))
         in_watch_later = watchlater.tile_listed(item, self.params.get('id') or self.params.get('bid'))
-        play_url = url_for('play', v=video_id, wl=1 if in_watch_later else None)
         menu = _video_menu(item, video_id, channel_id, self._signed_in(), in_watch_later, self._subscribed(),
                            self._local(), self._external_player(), offers_kodi_player(), self._hidden_menu(),
                            self._favourite_keys())
         if channel_id and channel_search_in_menus():
             menu.append(channel_search_entry(channel_id, item['channel']))
-        self._add(play_url, li, False, menu)
+        self._add(url_for('play', v=video_id, wl=1 if in_watch_later else None), li, False, menu)
 
     def _add_folder_item(self, item, own=None):
         url = _folder_url(item)
