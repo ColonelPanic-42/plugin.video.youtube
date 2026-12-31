@@ -1883,11 +1883,6 @@ class Plugin(pages.Pages):
                                                             item['watched_pct'], item['duration']))
         return candidates
 
-    def _play_url(self, item, video_id):
-        """This video's play URL in the current listing, and whether playing it removes it from Watch later."""
-        in_watch_later = watchlater.tile_listed(item, self.params.get('id') or self.params.get('bid'))
-        return url_for('play', v=video_id, wl=1 if in_watch_later else None), in_watch_later
-
     def _prefetch(self, items, hide_shorts):
         """Before anything is drawn: the banners of channels not seen before and, when turned on, the
         descriptions of listed videos, all looked up at once and in parallel."""
@@ -1958,7 +1953,8 @@ class Plugin(pages.Pages):
         li.setProperty('IsPlayable', 'true')
         li.setProperty('youtube.video_id', video_id)
         set_properties(li, fact_properties(item, known))
-        play_url, in_watch_later = self._play_url(item, video_id)
+        in_watch_later = watchlater.tile_listed(item, self.params.get('id') or self.params.get('bid'))
+        play_url = url_for('play', v=video_id, wl=1 if in_watch_later else None)
         menu = _video_menu(item, video_id, channel_id, self._signed_in(), in_watch_later, self._subscribed(),
                            self._local(), self._external_player(), offers_kodi_player(), self._hidden_menu(),
                            self._favourite_keys())
