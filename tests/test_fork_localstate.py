@@ -11,7 +11,7 @@ import xbmcvfs
 from test_router import PlayerApi, play, run, video
 
 from resources.lib.youtube import kodi, localstate, router
-from resources.lib.youtube.tv import window
+from resources.lib.youtube.tv import model, window
 
 PLAY_PATH = 'plugin://plugin.video.youtube/play/'
 PLAY_URL = PLAY_PATH + '?v=%s'
@@ -118,6 +118,24 @@ def test_an_unfinished_local_bookmark_past_the_threshold_stays_resumable():
     assert 'playcount' not in li.tag.values
     assert li.tag.values['resumepoint'] == (90.0, 100)
     assert router._plot_status(item, 80) == ['str30141']
+
+
+def test_tv_playback_progress_replaces_the_bookmark_used_for_the_next_resume():
+    win = window.TVWindow()
+    item = video('aaaaaaaaaaa')
+    item['local_state'] = localstate.PlayState(0, 30.0, 100.0)
+    row = model.Row('', [item])
+    screen = model.Screen({}, '', lambda desc: None)
+    screen.rows = [row]
+    win.stack = [screen]
+
+    win._mark_watched('aaaaaaaaaaa', 60)
+    assert item['local_state'] == localstate.PlayState(0, 60.0, 100.0)
+    assert localstate.resume_position(item, 80) == 60
+
+    win._mark_watched('aaaaaaaaaaa', 100)
+    assert item['local_state'] == localstate.PlayState(1, 0.0, 0.0)
+    assert localstate.resume_position(item, 80) == 0
 
 
 def test_the_tv_window_resumes_an_unfinished_bookmark_past_the_threshold(monkeypatch):

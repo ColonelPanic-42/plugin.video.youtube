@@ -835,6 +835,11 @@ class TVWindow(xbmcgui.WindowXML):
             for row, index in screen.find_video(video_id):
                 item = row.items[index]
                 item['watched_pct'] = percent
+                state = localstate.playback_state(percent, item['duration'])
+                if state.empty():
+                    item.pop('local_state', None)
+                else:
+                    item['local_state'] = state
                 if row.listitems and index < len(row.listitems):
                     li = row.listitems[index]
                     li.setProperty('progress', str(percent))
