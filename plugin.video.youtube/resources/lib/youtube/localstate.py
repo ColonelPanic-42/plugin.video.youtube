@@ -54,6 +54,16 @@ class RemoteProgress(NamedTuple):
     duration: int
 
 
+def play_url(video_id):
+    """The canonical play URL whose Kodi database row carries this video's watch state."""
+    return 'plugin://%s/play/?%s' % (kodi.ADDON_ID, urllib.parse.urlencode({'v': video_id}))
+
+
+def candidate(item, video_id):
+    """YouTube's progress in this listing item, keyed by the video's canonical play URL."""
+    return RemoteProgress(video_id, play_url(video_id), item['watched_pct'], item['duration'])
+
+
 class PlayStates:
     """The local states of a page's videos, keyed by video id."""
 
@@ -67,6 +77,49 @@ class PlayStates:
         if video_id in self._states:
             item['local_state'] = self._states[video_id]
             item['watched_pct'] = self._states[video_id].percent()
+
+
+def watched(item, threshold):
+    """Whether this item counts as watched: Kodi's play count locally, YouTube's threshold otherwise."""
+    local = item.get('local_state')
+    return local.playcount > 0 if local is not None else item['watched_pct'] >= threshold
+
+
+def resume_position(item, threshold):
+    """Where this item can resume, in seconds, or 0 when it is unwatched or watched."""
+    local = item.get('local_state')
+    if local is not None:
+        return int(local.resume) if local.playcount <= 0 and local.resume > 0 else 0
+    if item['duration'] and 0 < item['watched_pct'] < threshold:
+        return item['duration'] * item['watched_pct'] // 100
+    return 0
+
+
+def set_tag_state(tag, item, threshold):
+    """Apply an item's effective play count or exact resume point to its video info tag."""
+    local = item.get('local_state')
+    if local is not None:
+        if local.playcount > 0:
+            tag.setPlaycount(1)
+        elif local.resume > 0:
+            total = local.total or item['duration']
+            if total:
+                tag.setResumePoint(local.resume, total)
+    else:
+        if item['duration'] and 0 < item['watched_pct'] < threshold:
+            tag.setResumePoint(item['duration'] * item['watched_pct'] / 100.0, item['duration'])
+        if item['watched_pct'] >= threshold:
+            tag.setPlaycount(1)
+
+
+def playback_state(percent, duration):
+    """The local state represented by an observed playback percentage."""
+    if percent >= 100:
+        return PlayState(1, 0.0, 0.0)
+    if percent > 0 and duration > 0:
+        total = float(duration)
+        return PlayState(0, total * percent / 100.0, total)
+    return PlayState(0, 0.0, 0.0)
 
 
 def database_file(folder=None):

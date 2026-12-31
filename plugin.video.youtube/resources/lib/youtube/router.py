@@ -220,9 +220,7 @@ def _plot_status(item, threshold):
     elif item.get('upcoming'):
         status.append(item['upcoming'])
     status.extend(item['badges'])
-    local = item.get('local_state')
-    watched = local.playcount > 0 if local is not None else item['watched_pct'] >= threshold
-    if watched:
+    if localstate.watched(item, threshold):
         status.append(kodi.string(30142))
     elif item['watched_pct'] > 0:
         status.append(kodi.formatted(30141, item['watched_pct']))
@@ -665,19 +663,7 @@ def _set_video_tag(tag, item, known, threshold):
         tag.setDirectors([item['channel']])
     if item['duration']:
         tag.setDuration(item['duration'])
-    local = item.get('local_state')
-    if local is not None:
-        if local.playcount > 0:
-            tag.setPlaycount(1)
-        elif local.resume > 0:
-            total = local.total or item['duration']
-            if total:
-                tag.setResumePoint(local.resume, total)
-    else:
-        if item['duration'] and 0 < item['watched_pct'] < threshold:
-            tag.setResumePoint(item['duration'] * item['watched_pct'] / 100.0, item['duration'])
-        if item['watched_pct'] >= threshold:
-            tag.setPlaycount(1)
+    localstate.set_tag_state(tag, item, threshold)
     if item['badges']:
         tag.setTags(item['badges'])
     if item['views']:
@@ -1879,8 +1865,7 @@ class Plugin(pages.Pages):
                 continue
             video_id = video_id_of(item)
             if video_id:
-                candidates.append(localstate.RemoteProgress(video_id, url_for('play', v=video_id),
-                                                            item['watched_pct'], item['duration']))
+                candidates.append(localstate.candidate(item, video_id))
         return candidates
 
     def _prefetch(self, items, hide_shorts):
@@ -2106,7 +2091,7 @@ class Plugin(pages.Pages):
         path = li.getPath()
         # Playback instructions (a start time, a quality choice, Watch later) are one-shot parameters, not the
         # video's identity: Kodi writes its play count and resume point against the canonical play URL.
-        li.setProperty('original_listitem_url', url_for('play', v=video_id))
+        li.setProperty('original_listitem_url', localstate.play_url(video_id))
         info = self._play_details(video_id, resp, from_tv=player_url is not None)
         facts = playing_fact_properties(info, self.descriptions.get(video_id))
         set_properties(li, facts)

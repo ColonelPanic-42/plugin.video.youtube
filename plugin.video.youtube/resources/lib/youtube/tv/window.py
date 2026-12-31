@@ -730,12 +730,7 @@ class TVWindow(xbmcgui.WindowXML):
         plays a live stream from the start of what YouTube keeps of it rather than the live edge."""
         video_id = router.video_id_of(item)
         if start is None:
-            local = item.get('local_state')
-            if local is not None:
-                resume_at = int(local.resume) if local.playcount <= 0 and local.resume > 0 else 0
-            else:
-                resumable = item['duration'] and 0 < item['watched_pct'] < self.threshold
-                resume_at = item['duration'] * item['watched_pct'] // 100 if resumable else 0
+            resume_at = localstate.resume_position(item, self.threshold)
             if resume_at:
                 choice = xbmcgui.Dialog().contextmenu([resume_label(router.format_time(resume_at)),
                                                        xbmc.getLocalizedString(12021)])
@@ -1103,8 +1098,7 @@ class TVWindow(xbmcgui.WindowXML):
             for item in shelf['items']:
                 video_id = model.video_id_of(item)
                 if video_id:
-                    candidates.append(localstate.RemoteProgress(
-                        video_id, router.url_for('play', v=video_id), item['watched_pct'], item['duration']))
+                    candidates.append(localstate.candidate(item, video_id))
         self.local_states = localstate.sync(candidates, self.threshold)
         return page
 

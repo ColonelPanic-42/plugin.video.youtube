@@ -3,7 +3,7 @@
 """Fetching YouTube's pages and the main menu, shared by the plugin's listings and the TV interface."""
 import json
 
-from . import allsubs, auth, icons, kodi, localfeeds, parser
+from . import allsubs, auth, icons, kodi, localfeeds, localstate, parser
 from .innertube import InnerTube, InnerTubeError
 
 PAGE_TTL = 600
@@ -33,9 +33,7 @@ def item_filter(browse_id=None):
     def keep(item):
         if hide_shorts and item['short']:
             return False
-        local = item.get('local_state')
-        watched = local.playcount > 0 if local is not None else item['watched_pct'] >= threshold
-        return not (hide_watched and item['kind'] == 'video' and watched)
+        return not (hide_watched and item['kind'] == 'video' and localstate.watched(item, threshold))
     return keep
 
 
