@@ -64,6 +64,7 @@ class PlayStates:
     def apply(self, item, video_id):
         """Use this video's local state for its watched percentage when it has one."""
         if video_id in self._states:
+            item['local_state'] = self._states[video_id]
             item['watched_pct'] = self._states[video_id].percent()
 
 

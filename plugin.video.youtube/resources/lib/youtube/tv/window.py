@@ -729,13 +729,19 @@ class TVWindow(xbmcgui.WindowXML):
         the quality first; `other_mode` plays it the other way round from the Audio only setting; `from_start`
         plays a live stream from the start of what YouTube keeps of it rather than the live edge."""
         video_id = router.video_id_of(item)
-        if start is None and item['duration'] and 0 < item['watched_pct'] < self.threshold:
-            resume_at = item['duration'] * item['watched_pct'] // 100
-            choice = xbmcgui.Dialog().contextmenu([resume_label(router.format_time(resume_at)),
-                                                   xbmc.getLocalizedString(12021)])
-            if choice < 0:
-                return
-            start = resume_at if choice == 0 else 0
+        if start is None:
+            local = item.get('local_state')
+            if local is not None:
+                resume_at = int(local.resume) if local.playcount <= 0 and local.resume > 0 else 0
+            else:
+                resumable = item['duration'] and 0 < item['watched_pct'] < self.threshold
+                resume_at = item['duration'] * item['watched_pct'] // 100 if resumable else 0
+            if resume_at:
+                choice = xbmcgui.Dialog().contextmenu([resume_label(router.format_time(resume_at)),
+                                                       xbmc.getLocalizedString(12021)])
+                if choice < 0:
+                    return
+                start = resume_at if choice == 0 else 0
         if other_mode:
             playback.request_mode(video_id, router.other_mode())
         in_watch_later = watchlater.tile_listed(item, self._screen_id())

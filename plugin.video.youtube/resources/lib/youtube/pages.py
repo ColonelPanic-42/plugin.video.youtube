@@ -33,7 +33,9 @@ def item_filter(browse_id=None):
     def keep(item):
         if hide_shorts and item['short']:
             return False
-        return not (hide_watched and item['kind'] == 'video' and item['watched_pct'] >= threshold)
+        local = item.get('local_state')
+        watched = local.playcount > 0 if local is not None else item['watched_pct'] >= threshold
+        return not (hide_watched and item['kind'] == 'video' and watched)
     return keep
 
 

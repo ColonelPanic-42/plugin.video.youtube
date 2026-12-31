@@ -220,7 +220,9 @@ def _plot_status(item, threshold):
     elif item.get('upcoming'):
         status.append(item['upcoming'])
     status.extend(item['badges'])
-    if item['watched_pct'] >= threshold:
+    local = item.get('local_state')
+    watched = local.playcount > 0 if local is not None else item['watched_pct'] >= threshold
+    if watched:
         status.append(kodi.string(30142))
     elif item['watched_pct'] > 0:
         status.append(kodi.formatted(30141, item['watched_pct']))
@@ -663,10 +665,19 @@ def _set_video_tag(tag, item, known, threshold):
         tag.setDirectors([item['channel']])
     if item['duration']:
         tag.setDuration(item['duration'])
-        if 0 < item['watched_pct'] < threshold:
+    local = item.get('local_state')
+    if local is not None:
+        if local.playcount > 0:
+            tag.setPlaycount(1)
+        elif local.resume > 0:
+            total = local.total or item['duration']
+            if total:
+                tag.setResumePoint(local.resume, total)
+    else:
+        if item['duration'] and 0 < item['watched_pct'] < threshold:
             tag.setResumePoint(item['duration'] * item['watched_pct'] / 100.0, item['duration'])
-    if item['watched_pct'] >= threshold:
-        tag.setPlaycount(1)
+        if item['watched_pct'] >= threshold:
+            tag.setPlaycount(1)
     if item['badges']:
         tag.setTags(item['badges'])
     if item['views']:

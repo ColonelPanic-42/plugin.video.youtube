@@ -4,11 +4,13 @@ import os
 import sqlite3
 
 import xbmc
+import xbmcaddon
+import xbmcgui
 import xbmcplugin
 import xbmcvfs
 from test_router import PlayerApi, play, run, video
 
-from resources.lib.youtube import kodi, localstate
+from resources.lib.youtube import kodi, localstate, router
 from resources.lib.youtube.tv import window
 
 PLAY_PATH = 'plugin://plugin.video.youtube/play/'
@@ -103,6 +105,31 @@ def test_local_watched_and_resume_override_youtube_in_listings():
     by_id = {url.rsplit('v=', 1)[1]: li for url, li, _ in xbmcplugin.ITEMS}
     assert by_id['aaaaaaaaaaa'].tag.values['playcount'] == 1
     assert by_id['bbbbbbbbbbb'].tag.values['resumepoint'] == (50.0, 100)
+
+
+def test_an_unfinished_local_bookmark_past_the_threshold_stays_resumable():
+    write_database([row('aaaaaaaaaaa', None, 90.0, 100.0)])
+    xbmcaddon.SETTINGS['hide_watched'] = True
+    xbmcplugin.ITEMS[:] = []
+    item = video('aaaaaaaaaaa')
+    shown = run('browse', '?id=FEtopics')._render_items([item], browse_id='FEtopics')
+    assert shown == [item]
+    [(_, li, _)] = xbmcplugin.ITEMS
+    assert 'playcount' not in li.tag.values
+    assert li.tag.values['resumepoint'] == (90.0, 100)
+    assert router._plot_status(item, 80) == ['str30141']
+
+
+def test_the_tv_window_resumes_an_unfinished_bookmark_past_the_threshold(monkeypatch):
+    write_database([row('aaaaaaaaaaa', None, 90.0, 100.0)])
+    win = window.TVWindow()
+    item = video('aaaaaaaaaaa')
+    win._apply_watched(item)
+    monkeypatch.setattr(xbmcgui.Dialog, 'contextmenu', lambda self, choices: 0, raising=False)
+    xbmc.BUILTINS[:] = []
+    win._play(item)
+    assert xbmc.BUILTINS
+    assert 't=90' in xbmc.BUILTINS[-1]
 
 
 def test_the_tv_window_applies_local_state_under_progress_from_this_window():
