@@ -34,6 +34,7 @@ from . import (
     livedash,
     localfeed,
     localfeeds,
+    localstate,
     localsubs,
     maintenance,
     mpd,
@@ -1841,12 +1842,15 @@ class Plugin(pages.Pages):
         hide_shorts = kodi.setting_bool('hide_shorts')
         keep = pages.item_filter(browse_id)
         threshold = pages.watched_threshold()
+        local_states = localstate.sync(self._state_candidates(items), threshold)
         own = own_channel(items)
         if browse_id == PLAYLISTS_PAGE:
             items = self._playlists_page_items(items, own)
         self._prefetch(items, hide_shorts)
         shown = []
         for item in items:
+            if item['kind'] == 'video':
+                local_states.apply(item, video_id_of(item))
             if not keep(item):
                 continue
             if item['kind'] == 'video':
@@ -1855,6 +1859,23 @@ class Plugin(pages.Pages):
                 self._add_folder_item(item, own)
             shown.append(item)
         return shown
+
+    def _state_candidates(self, items):
+        """YouTube's progress for the videos listed, each with the play URL this listing gives it."""
+        candidates = []
+        for item in items:
+            if item['kind'] != 'video':
+                continue
+            video_id = video_id_of(item)
+            if video_id:
+                url, _in_watch_later = self._play_url(item, video_id)
+                candidates.append(localstate.RemoteProgress(video_id, url, item['watched_pct'], item['duration']))
+        return candidates
+
+    def _play_url(self, item, video_id):
+        """This video's play URL in the current listing, and whether playing it removes it from Watch later."""
+        in_watch_later = watchlater.tile_listed(item, self.params.get('id') or self.params.get('bid'))
+        return url_for('play', v=video_id, wl=1 if in_watch_later else None), in_watch_later
 
     def _prefetch(self, items, hide_shorts):
         """Before anything is drawn: the banners of channels not seen before and, when turned on, the
@@ -1926,13 +1947,13 @@ class Plugin(pages.Pages):
         li.setProperty('IsPlayable', 'true')
         li.setProperty('youtube.video_id', video_id)
         set_properties(li, fact_properties(item, known))
-        in_watch_later = watchlater.tile_listed(item, self.params.get('id') or self.params.get('bid'))
+        play_url, in_watch_later = self._play_url(item, video_id)
         menu = _video_menu(item, video_id, channel_id, self._signed_in(), in_watch_later, self._subscribed(),
                            self._local(), self._external_player(), offers_kodi_player(), self._hidden_menu(),
                            self._favourite_keys())
         if channel_id and channel_search_in_menus():
             menu.append(channel_search_entry(channel_id, item['channel']))
-        self._add(url_for('play', v=video_id, wl=1 if in_watch_later else None), li, False, menu)
+        self._add(play_url, li, False, menu)
 
     def _add_folder_item(self, item, own=None):
         url = _folder_url(item)
@@ -2076,6 +2097,9 @@ class Plugin(pages.Pages):
         if li is None:
             return self._fail_resolve(kodi.string(30120))
         path = li.getPath()
+        # Playback instructions (a start time, a quality choice, Watch later) are one-shot parameters, not the
+        # video's identity: Kodi writes its play count and resume point against the canonical play URL.
+        li.setProperty('original_listitem_url', url_for('play', v=video_id))
         info = self._play_details(video_id, resp, from_tv=player_url is not None)
         facts = playing_fact_properties(info, self.descriptions.get(video_id))
         set_properties(li, facts)

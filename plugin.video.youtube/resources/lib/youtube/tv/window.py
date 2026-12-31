@@ -23,6 +23,7 @@ from .. import (
     kodi,
     localfeed,
     localfeeds,
+    localstate,
     localsubs,
     maintenance,
     pages,
@@ -111,6 +112,7 @@ class TVWindow(xbmcgui.WindowXML):
         self.current_entry = None
         self._described = set()
         self.watched = {}  # video id -> percent watched, for videos played from this window
+        self.local_states = localstate.load()  # underneath it, Kodi's own state wins over YouTube's
         self._plot_timer = None
         self.columns = skin.DEFAULT_COLUMNS  # the tile count it was laid out for
         self.handover = None  # where it was, when it closed to be laid out again
@@ -484,6 +486,8 @@ class TVWindow(xbmcgui.WindowXML):
         video_id = model.video_id_of(item)
         if video_id in self.watched:  # played since YouTube's page was fetched
             item['watched_pct'] = self.watched[video_id]
+        else:
+            self.local_states.apply(item, video_id)
 
     def _tile(self, row, item):
         if item['kind'] == 'comment':
@@ -1087,7 +1091,16 @@ class TVWindow(xbmcgui.WindowXML):
                     relay.set_art(li, {'fanart': banner})
 
     def _load_page(self, desc):
-        return parser.parse_page(self.pages.fetch(desc))
+        page = parser.parse_page(self.pages.fetch(desc))
+        candidates = []
+        for shelf in page.get('shelves', []):
+            for item in shelf['items']:
+                video_id = model.video_id_of(item)
+                if video_id:
+                    candidates.append(localstate.RemoteProgress(
+                        video_id, router.url_for('play', v=video_id), item['watched_pct'], item['duration']))
+        self.local_states = localstate.sync(candidates, self.threshold)
+        return page
 
     def _busy(self, on):
         self.setProperty('busy', kodi.string(30170) if on else '')

@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 plugin.video.youtube
+"""Kodi's own watch state for the add-on's videos, synchronized ahead of YouTube's.
+
+YouTube's progress seeds Kodi's video database. While Kodi's state is still that seeded state, YouTube may
+update it; once the viewer marks, resets or plays the video locally, Kodi's state has diverged and wins.
+YouTube offers no general way to remove one video's progress, so the local divergence is not pushed back."""
+import json
+import os
+import re
+import sqlite3
+import urllib.parse
+from typing import NamedTuple
+
+import xbmc
+import xbmcvfs
+
+from . import kodi
+
+RESUME_BOOKMARK = 1  # CBookmark::RESUME in Kodi's video database
+SEEDS_FILE = 'play-state-seeds.json'
+_DATABASE = re.compile(r'^MyVideos(\d+)\.db$', re.IGNORECASE)
+_STATE_KEYS = ('v', 'video_id')
+_TOLERANCE = 0.01  # seconds: the seeds store the same SQLite floats Kodi later reads back
+
+
+class PlayState(NamedTuple):
+    """The watch state Kodi's video database holds for one play URL."""
+
+    playcount: int
+    resume: float
+    total: float
+
+    def percent(self):
+        """The state as YouTube's watched percentage: watched is full, an empty row is unwatched."""
+        if self.playcount > 0:
+            return 100
+        if self.resume > 0 and self.total > 0:
+            return max(1, min(100, int(self.resume * 100.0 / self.total)))
+        return 0
+
+    def empty(self):
+        """Whether nothing is watched or resumed."""
+        return self.playcount <= 0 and self.resume <= 0
+
+
+class RemoteProgress(NamedTuple):
+    """YouTube's progress for one video, with the play URL whose Kodi database row mirrors it."""
+
+    video_id: str
+    url: str
+    watched_pct: int
+    duration: int
+
+
+class PlayStates:
+    """The local states of a page's videos, keyed by video id."""
+
+    __slots__ = ('_states',)
+
+    def __init__(self, states):
+        self._states = dict(states)
+
+    def apply(self, item, video_id):
+        """Use this video's local state for its watched percentage when it has one."""
+        if video_id in self._states:
+            item['watched_pct'] = self._states[video_id].percent()
+
+
+def database_file(folder=None):
+    """The newest MyVideos database in Kodi's database folder, or None before Kodi has made one."""
+    folder = folder or xbmcvfs.translatePath('special://database/')
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    versioned = []
+    for name in names:
+        match = _DATABASE.match(name)
+        if match:
+            versioned.append((int(match.group(1)), os.path.join(folder, name)))
+    if not versioned:
+        return None
+    return max(versioned)[1]
+
+
+def _play_video(url):
+    """(video id, extra query parameters) when `url` is one of the add-on's play URLs."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    if parts.scheme != 'plugin' or parts.netloc != kodi.ADDON_ID or parts.path.strip('/') != 'play':
+        return None
+    params = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    video_id = params.get('v') or params.get('video_id')
+    if not video_id:
+        return None
+    extras = sum(1 for key in params if key not in _STATE_KEYS)
+    return video_id, extras
+
+
+def _prefer(states, video_id, specificity, state):
+    """Keep the state of the plainest play URL; progress wins between URLs equal in that."""
+    existing = states.get(video_id)
+    if existing is None or specificity > existing[0] or \
+            (specificity == existing[0] and state.percent() > existing[1].percent()):
+        states[video_id] = (specificity, state)
+
+
+def _read_states(path):
+    base = 'plugin://%s/play' % kodi.ADDON_ID
+    query = """
+        SELECT files.strFileName, files.playCount, bookmark.timeInSeconds, bookmark.totalTimeInSeconds
+        FROM files
+        INNER JOIN path ON files.idPath = path.idPath
+        LEFT JOIN bookmark ON files.idFile = bookmark.idFile AND bookmark.type = ?
+        WHERE path.strPath IN (?, ?)
+    """
+    states = {}
+    uri = 'file:%s?mode=ro' % urllib.parse.quote(os.path.abspath(path))
+    with sqlite3.connect(uri, uri=True) as connection:
+        rows = connection.execute(query, (RESUME_BOOKMARK, base + '/', base)).fetchall()
+    for filename, playcount, resume, total in rows:
+        found = _play_video(filename)
+        if not found:
+            continue
+        video_id, extras = found
+        state = PlayState(int(playcount or 0), float(resume or 0.0), float(total or 0.0))
+        _prefer(states, video_id, -extras, state)
+    return {video_id: state for video_id, (_specificity, state) in states.items()}
+
+
+def load():
+    """The local states in Kodi's video database; empty when it is absent or cannot be read."""
+    path = database_file()
+    if not path:
+        return PlayStates({})
+    try:
+        return PlayStates(_read_states(path))
+    except sqlite3.Error as exc:
+        kodi.log('local play states unavailable: %s' % exc)
+        return PlayStates({})
+
+
+def remote_state(progress, threshold):
+    """YouTube's progress as a Kodi play state: at or above the watched threshold, watched."""
+    if progress.watched_pct >= threshold:
+        return PlayState(1, 0.0, 0.0)
+    if progress.watched_pct > 0 and progress.duration > 0:
+        total = float(progress.duration)
+        return PlayState(0, total * progress.watched_pct / 100.0, total)
+    return PlayState(0, 0.0, 0.0)
+
+
+def write_state(url, state):
+    """Write a play state through Kodi's JSON-RPC API, which creates the file row it needs."""
+    params = {'file': url, 'media': 'video', 'playcount': state.playcount,
+              'resume': {'position': state.resume, 'total': state.total}}
+    request = {'jsonrpc': '2.0', 'id': 'youtube-play-state', 'method': 'Files.SetFileDetails', 'params': params}
+    try:
+        reply = json.loads(xbmc.executeJSONRPC(json.dumps(request)))
+    except ValueError as exc:
+        kodi.log('local play state not written: invalid JSON-RPC reply: %s' % exc)
+        return False
+    if 'error' in reply:
+        kodi.log('local play state not written: %s' % reply['error'].get('message', reply['error']))
+        return False
+    return 'result' in reply
+
+
+def _same(first, second):
+    return first.playcount == second.playcount and \
+        abs(first.resume - second.resume) <= _TOLERANCE and abs(first.total - second.total) <= _TOLERANCE
+
+
+def _seed_state(value):
+    """A seed file entry as a PlayState, or None when it is missing or malformed."""
+    try:
+        return PlayState(int(value['playcount']), float(value['resume']), float(value['total']))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _seeds():
+    raw = kodi.load_json(SEEDS_FILE, {})
+    if not isinstance(raw, dict):
+        return {}
+    seeds = {}
+    for video_id, value in raw.items():
+        state = _seed_state(value)
+        if isinstance(video_id, str) and state is not None:
+            seeds[video_id] = state
+    return seeds
+
+
+def sync(candidates, threshold, write=None):
+    """Reconcile YouTube's progress with Kodi's database and return the effective local states.
+
+    A video without a Kodi row, or whose Kodi row still equals the state this add-on seeded, follows
+    YouTube. Any other Kodi row is the viewer's own divergence and is left alone."""
+    states = dict(load()._states)
+    seeds = _seeds()
+    write = write or write_state
+    changed = False
+    seen = set()
+    for progress in candidates:
+        if not progress.video_id or progress.video_id in seen:
+            continue
+        seen.add(progress.video_id)
+        wanted = remote_state(progress, threshold)
+        if wanted.empty():
+            continue  # absent or lengthless progress is not an unwatched marker: it mustn't clear local state
+        current = states.get(progress.video_id)
+        seeded = seeds.get(progress.video_id)
+        follows_youtube = current is None or (seeded is not None and _same(current, seeded))
+        if not follows_youtube or current is not None and _same(current, wanted):
+            continue
+        if write(progress.url, wanted):
+            states[progress.video_id] = wanted
+            seeds[progress.video_id] = wanted
+            changed = True
+    if changed:
+        kodi.save_json(SEEDS_FILE, {video_id: state._asdict() for video_id, state in seeds.items()})
+    return PlayStates(states)
