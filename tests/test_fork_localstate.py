@@ -251,6 +251,20 @@ def test_a_mysql_video_database_is_never_written_from_stale_sqlite_state():
     assert written == []
 
 
+def test_a_newer_youtube_percentage_is_kept_when_the_kodi_write_is_unchanged():
+    write_database([row('aaaaaaaaaaa', 1)])
+    write_seed('aaaaaaaaaaa', localstate.PlayState(1, 0.0, 0.0), watched_pct=90)
+    written = []
+    localstate.sync([progress('aaaaaaaaaaa', watched=95)], 80,
+                    write=lambda url, state: written.append((url, state)) or True)
+    assert written == []
+    assert kodi.load_json(localstate.SEEDS_FILE)['aaaaaaaaaaa']['watched_pct'] == 95
+
+    localstate.sync([progress('aaaaaaaaaaa', watched=90)], 95,
+                    write=lambda url, state: written.append((url, state)) or True)
+    assert written == []  # the older cached page must not unmark what the newer 95% page watched
+
+
 def test_raising_the_watched_threshold_reinterprets_an_unchanged_youtube_percentage():
     write_database([row('aaaaaaaaaaa', 1)])
     write_seed('aaaaaaaaaaa', localstate.PlayState(1, 0.0, 0.0), watched_pct=90)

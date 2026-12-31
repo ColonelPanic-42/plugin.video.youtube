@@ -312,9 +312,14 @@ def sync(candidates, threshold, write=None):
         current = states.get(progress.video_id)
         seeded = seeds.get(progress.video_id)
         follows_youtube = current is None or (seeded is not None and _same(current, seeded))
-        if not follows_youtube or current is not None and _same(current, wanted):
-            continue
         seeded_pct = percentages.get(progress.video_id)
+        if current is not None and _same(current, wanted):
+            if progress.video_id in seeds and (seeded_pct is None or progress.watched_pct > seeded_pct):
+                percentages[progress.video_id] = progress.watched_pct
+                changed = True  # the Kodi write is unchanged, but YouTube's fresher percentage is not
+            continue
+        if not follows_youtube:
+            continue
         if current is not None:
             if seeded_pct is not None and progress.watched_pct < seeded_pct:
                 continue  # a cached page can be older than one already reconciled: progress only moves forward
