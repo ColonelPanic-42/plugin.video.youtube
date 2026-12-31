@@ -237,6 +237,12 @@ def test_rendering_a_listing_seeds_youtube_progress(monkeypatch):
     assert li.tag.values['resumepoint'] == (40.0, 100)
 
 
+def test_watch_later_progress_syncs_to_the_same_canonical_url():
+    item = video('aaaaaaaaaaa', watched=40)
+    candidates = run('browse', '?id=VLWL')._state_candidates([item])
+    assert candidates == [localstate.RemoteProgress('aaaaaaaaaaa', PLAY_URL % 'aaaaaaaaaaa', 40, 100)]
+
+
 def test_loading_a_tv_page_seeds_youtube_progress(monkeypatch):
     write_database([])
     written = []

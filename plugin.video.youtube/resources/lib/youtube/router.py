@@ -1861,15 +1861,15 @@ class Plugin(pages.Pages):
         return shown
 
     def _state_candidates(self, items):
-        """YouTube's progress for the videos listed, each with the play URL this listing gives it."""
+        """YouTube's progress for the videos listed, keyed by their canonical play URLs."""
         candidates = []
         for item in items:
             if item['kind'] != 'video':
                 continue
             video_id = video_id_of(item)
             if video_id:
-                url, _in_watch_later = self._play_url(item, video_id)
-                candidates.append(localstate.RemoteProgress(video_id, url, item['watched_pct'], item['duration']))
+                candidates.append(localstate.RemoteProgress(video_id, url_for('play', v=video_id),
+                                                            item['watched_pct'], item['duration']))
         return candidates
 
     def _play_url(self, item, video_id):
