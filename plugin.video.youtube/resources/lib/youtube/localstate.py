@@ -213,13 +213,16 @@ def _read_states(path):
     return {video_id: state for video_id, (_specificity, state) in states.items()}
 
 
+def _database_states():
+    """The states in the local SQLite database, letting SQLite errors reach the caller."""
+    path = database_file()
+    return _read_states(path) if path else {}
+
+
 def load():
     """The local states in Kodi's video database; empty when it is absent or cannot be read."""
-    path = database_file()
-    if not path:
-        return PlayStates({})
     try:
-        return PlayStates(_read_states(path))
+        return PlayStates(_database_states())
     except sqlite3.Error as exc:
         kodi.log('local play states unavailable: %s' % exc)
         return PlayStates({})
@@ -306,7 +309,11 @@ def sync(candidates, threshold, write=None):
     YouTube. Any other Kodi row is the viewer's own divergence and is left alone."""
     if _mysql_video_database():
         return PlayStates({})  # shared databases cannot be read here; never write them from stale SQLite state
-    states = dict(load()._states)
+    try:
+        states = dict(_database_states())
+    except sqlite3.Error as exc:
+        kodi.log('local play state synchronization skipped: %s' % exc)
+        return PlayStates({})  # an unreadable database is not an empty one: writing could erase divergence
     seeds, percentages = _seeds()
     write = write or write_state
     changed = False

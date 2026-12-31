@@ -250,6 +250,20 @@ def test_older_cached_youtube_progress_does_not_rewind_a_newer_seed():
     assert written == []
 
 
+def test_an_unreadable_videos_database_disables_writes_without_looking_empty():
+    folder = xbmcvfs.translatePath('special://database/')
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, 'MyVideos121.db'), 'w') as handle:
+        handle.write('not sqlite')
+    written = []
+    states = localstate.sync([progress('aaaaaaaaaaa')], 80,
+                             write=lambda url, state: written.append((url, state)) or True)
+    item = {'watched_pct': 40}
+    states.apply(item, 'aaaaaaaaaaa')
+    assert item['watched_pct'] == 40
+    assert written == []
+
+
 def test_a_mysql_video_database_is_never_written_from_stale_sqlite_state():
     profile = xbmcvfs.translatePath('special://profile/')
     os.makedirs(profile, exist_ok=True)
