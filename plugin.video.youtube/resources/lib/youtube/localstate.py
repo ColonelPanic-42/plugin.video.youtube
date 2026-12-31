@@ -112,10 +112,12 @@ def set_tag_state(tag, item, threshold):
             tag.setPlaycount(1)
 
 
-def playback_state(percent, duration):
-    """The local state represented by an observed playback percentage."""
+def playback_state(percent, duration, position=0, total=0):
+    """The local state represented by observed playback progress."""
     if percent >= 100:
         return PlayState(1, 0.0, 0.0)
+    if position > 0 and total > 0:
+        return PlayState(0, float(position), float(total))
     if percent > 0 and duration > 0:
         total = float(duration)
         return PlayState(0, total * percent / 100.0, total)
@@ -165,6 +167,7 @@ def _prefer(states, video_id, specificity, state):
 
 def _mysql_video_database():
     """Whether advancedsettings points Kodi's video database at MySQL rather than local SQLite."""
+    mysql = False
     for special in ('special://xbmc/system/advancedsettings.xml', 'special://profile/advancedsettings.xml'):
         path = xbmcvfs.translatePath(special)
         try:
@@ -172,9 +175,9 @@ def _mysql_video_database():
         except (OSError, xml.etree.ElementTree.ParseError):
             continue
         database = root.find('videodatabase')
-        if database is not None and (database.findtext('type') or '').strip().lower() == 'mysql':
-            return True
-    return False
+        if database is not None:
+            mysql = (database.findtext('type') or '').strip().lower() == 'mysql'
+    return mysql
 
 
 def _read_states(path):

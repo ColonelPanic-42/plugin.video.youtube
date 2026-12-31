@@ -782,7 +782,7 @@ class TVWindow(xbmcgui.WindowXML):
                 return
         percent = model.watched_percent(position, total, duration)
         if percent:
-            self._mark_watched(video_id, percent)
+            self._mark_watched(video_id, percent, position, total)
         if related.wanted() and self._ended_since(ends, monitor) and related.nothing_follows(monitor, player):
             self._show_related_after(video_id, title)
         self._reload_history(monitor)
@@ -827,7 +827,7 @@ class TVWindow(xbmcgui.WindowXML):
         """A video's related videos, as a screen titled after the video."""
         self._push(model.Screen({'ep': 'next', 'v': video_id}, title, self._load_page, self._keep()))
 
-    def _mark_watched(self, video_id, percent):
+    def _mark_watched(self, video_id, percent, position=0, total=0):
         """Show new progress on every tile of this video, in place: the tiles are the window's own items."""
         self.watched[video_id] = percent
         known = self.descriptions.get(video_id)
@@ -835,7 +835,7 @@ class TVWindow(xbmcgui.WindowXML):
             for row, index in screen.find_video(video_id):
                 item = row.items[index]
                 item['watched_pct'] = percent
-                state = localstate.playback_state(percent, item['duration'])
+                state = localstate.playback_state(percent, item['duration'], position, total)
                 if state.empty():
                     item.pop('local_state', None)
                 else:

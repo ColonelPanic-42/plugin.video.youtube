@@ -129,8 +129,8 @@ def test_tv_playback_progress_replaces_the_bookmark_used_for_the_next_resume():
     screen.rows = [row]
     win.stack = [screen]
 
-    win._mark_watched('aaaaaaaaaaa', 60)
-    assert item['local_state'] == localstate.PlayState(0, 60.0, 100.0)
+    win._mark_watched('aaaaaaaaaaa', 60, 60.4, 100.0)
+    assert item['local_state'] == localstate.PlayState(0, 60.4, 100.0)
     assert localstate.resume_position(item, 80) == 60
 
     win._mark_watched('aaaaaaaaaaa', 100)
